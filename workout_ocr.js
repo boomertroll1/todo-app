@@ -1,7 +1,7 @@
 (() => {
   const API_KEY_STORAGE = 'lifeos_gemini_api_key';
-  const MODEL_CACHE_KEY = 'lifeos_gemini_working_model';
-  const REQUEST_TIMEOUT_MS = 35000;
+  const MODEL_CACHE_KEY = 'lifeos_gemini_working_model_v2';
+  const REQUEST_TIMEOUT_MS = 60000;
 
   const el = {};
   let initialized = false;
@@ -35,7 +35,7 @@
       return await fetch(url, { ...options, signal: controller.signal });
     } catch (err) {
       if (err.name === 'AbortError') {
-        throw new Error(`Vypršel časový limit (${Math.round(timeoutMs / 1000)} s). Zkus menší počet fotek nebo lepší signál.`);
+        throw new Error(`Vypršel časový limit (${Math.round(timeoutMs / 1000)} s).`);
       }
       throw err;
     } finally {
@@ -43,7 +43,7 @@
     }
   }
 
-  function compressToBase64Jpeg(file, maxSide = 1100, quality = 0.72) {
+  function compressToBase64Jpeg(file, maxSide = 1000, quality = 0.72) {
     return new Promise((resolve, reject) => {
       const reader = new FileReader();
       reader.onerror = () => reject(new Error('Nepodařilo se načíst obrázek.'));
@@ -79,7 +79,7 @@
     const res = await fetchWithTimeout(
       `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`,
       {},
-      10000
+      12000
     );
     const data = await res.json();
     if (!res.ok) {
@@ -92,16 +92,16 @@
           Array.isArray(m.supportedGenerationMethods) &&
           m.supportedGenerationMethods.includes('generateContent') &&
           /gemini.*flash/i.test(m.name) &&
-          !/(tts|audio|image|embedding|aqa|robotics|computer-use)/i.test(m.name)
+          !/(tts|audio|image|embedding|aqa|robotics|computer-use|thinking)/i.test(m.name)
       )
       .map((m) => m.name.replace(/^models\//, ''));
 
-    // Upřednostní nejnovější stabilní Flash (a až potom preview / lite)
+    // Upřednostní rychlé Flash / Flash-Lite modely a novější verze
     models.sort((a, b) => {
       const score = (name) => {
         let s = 0;
-        if (/lite/i.test(name)) s -= 10;
         if (/preview|exp/i.test(name)) s -= 5;
+        if (/lite/i.test(name)) s -= 2;
         const ver = name.match(/gemini-(\d+(?:\.\d+)?)/i);
         if (ver) s += parseFloat(ver[1]) * 100;
         return s;
@@ -112,7 +112,15 @@
     return models;
   }
 
-  async function callGenerateContent(apiKey, model, parts) {
+  async function callGenerateContentOnce(apiKey, model, parts, thinkingConfig) {
+    const generationConfig = {
+      temperature: 0.1,
+      responseMimeType: 'application/json',
+    };
+    if (thinkingConfig) {
+      generationConfig.thinkingConfig = thinkingConfig;
+    }
+
     const res = await fetchWithTimeout(
       `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
       {
@@ -120,16 +128,33 @@
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           contents: [{ parts }],
-          generationConfig: {
-            temperature: 0.1,
-            responseMimeType: 'application/json',
-          },
+          generationConfig,
         }),
       },
       REQUEST_TIMEOUT_MS
     );
     const json = await res.json();
     return { ok: res.ok, status: res.status, json };
+  }
+
+  async function callGenerateContent(apiKey, model, parts) {
+    // Zkusí vypnout thinking (nejdřív thinkingBudget: 0, pak thinkingLevel: 'minimal', pak bez něj)
+    const configs = [{ thinkingBudget: 0 }, { thinkingLevel: 'minimal' }, null];
+    let lastRes = null;
+
+    for (const cfg of configs) {
+      const res = await callGenerateContentOnce(apiKey, model, parts, cfg);
+      if (res.ok) return res;
+      lastRes = res;
+
+      const msg = (res.json?.error?.message || '').toLowerCase();
+      const isThinkingConfigErr =
+        res.status === 400 && (msg.includes('thinking') || msg.includes('unknown name'));
+      if (!isThinkingConfigErr) {
+        return res;
+      }
+    }
+    return lastRes;
   }
 
   async function parseScreenshotsWithGemini(files) {
@@ -198,16 +223,31 @@ Pravidla:
 
     const tryList = async (list) => {
       for (const model of list.slice(0, 3)) {
-        setStatus(`Čtu ${imageList.length} ${imageList.length === 1 ? 'fotku' : 'fotky'} přes ${model}…`);
-        const res = await callGenerateContent(apiKey, model, parts);
-        if (res.ok) {
-          localStorage.setItem(MODEL_CACHE_KEY, model);
-          return res.json;
-        }
-        const msg = res.json?.error?.message || `Chyba API (${res.status})`;
-        lastError = `${model}: ${msg}`;
-        if (res.status === 401 || res.status === 403 || res.status === 429) {
-          throw new Error(msg);
+        const started = Date.now();
+        const label = `Čtu ${imageList.length} ${imageList.length === 1 ? 'fotku' : 'fotky'} přes ${model}`;
+        setStatus(`${label}… 0 s`);
+        const tick = setInterval(() => {
+          const sec = Math.floor((Date.now() - started) / 1000);
+          setStatus(`${label}… ${sec} s`);
+        }, 1000);
+
+        try {
+          const res = await callGenerateContent(apiKey, model, parts);
+          clearInterval(tick);
+
+          if (res.ok) {
+            localStorage.setItem(MODEL_CACHE_KEY, model);
+            return res.json;
+          }
+          const msg = res.json?.error?.message || `Chyba API (${res.status})`;
+          lastError = `${model}: ${msg}`;
+          if (res.status === 401 || res.status === 403 || res.status === 429) {
+            throw new Error(lastError);
+          }
+        } catch (err) {
+          clearInterval(tick);
+          lastError = `${model}: ${err.message}`;
+          throw new Error(lastError);
         }
       }
       return null;
@@ -215,7 +255,6 @@ Pravidla:
 
     responseJson = await tryList(candidates);
 
-    // Kdyby uložený model z cache přestal fungovat, vyhledáme čerstvý seznam
     if (!responseJson && cached) {
       localStorage.removeItem(MODEL_CACHE_KEY);
       setStatus('Hledám náhradní Gemini model…');
