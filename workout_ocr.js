@@ -1,7 +1,7 @@
 (() => {
   const API_KEY_STORAGE = 'lifeos_gemini_api_key';
-  const MODEL_CACHE_KEY = 'lifeos_gemini_working_model_v2';
-  const REQUEST_TIMEOUT_MS = 60000;
+  const MODEL_CACHE_KEY = 'lifeos_gemini_working_model_v3';
+  const REQUEST_TIMEOUT_MS = 25000;
 
   const el = {};
   let initialized = false;
@@ -35,7 +35,7 @@
       return await fetch(url, { ...options, signal: controller.signal });
     } catch (err) {
       if (err.name === 'AbortError') {
-        throw new Error(`Vypršel časový limit (${Math.round(timeoutMs / 1000)} s).`);
+        throw new Error(`Vypršel limit (${Math.round(timeoutMs / 1000)} s).`);
       }
       throw err;
     } finally {
@@ -43,7 +43,7 @@
     }
   }
 
-  function compressToBase64Jpeg(file, maxSide = 1000, quality = 0.72) {
+  function compressToBase64Jpeg(file, maxSide = 900, quality = 0.68) {
     return new Promise((resolve, reject) => {
       const reader = new FileReader();
       reader.onerror = () => reject(new Error('Nepodařilo se načíst obrázek.'));
@@ -79,7 +79,7 @@
     const res = await fetchWithTimeout(
       `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`,
       {},
-      12000
+      10000
     );
     const data = await res.json();
     if (!res.ok) {
@@ -92,16 +92,16 @@
           Array.isArray(m.supportedGenerationMethods) &&
           m.supportedGenerationMethods.includes('generateContent') &&
           /gemini.*flash/i.test(m.name) &&
-          !/(tts|audio|image|embedding|aqa|robotics|computer-use|thinking)/i.test(m.name)
+          !/(tts|audio|image|embedding|aqa|robotics|computer-use|thinking|live|veo)/i.test(m.name)
       )
       .map((m) => m.name.replace(/^models\//, ''));
 
-    // Upřednostní rychlé Flash / Flash-Lite modely a novější verze
+    // Upřednostní rychlé Flash-Lite modely pro OCR, pak klasický Flash
     models.sort((a, b) => {
       const score = (name) => {
         let s = 0;
-        if (/preview|exp/i.test(name)) s -= 5;
-        if (/lite/i.test(name)) s -= 2;
+        if (/lite/i.test(name)) s += 50;
+        if (/preview|exp/i.test(name)) s -= 15;
         const ver = name.match(/gemini-(\d+(?:\.\d+)?)/i);
         if (ver) s += parseFloat(ver[1]) * 100;
         return s;
@@ -109,12 +109,14 @@
       return score(b) - score(a);
     });
 
+    console.info('[WorkoutOCR] Nalezené modely:', models);
     return models;
   }
 
   async function callGenerateContentOnce(apiKey, model, parts, thinkingConfig) {
     const generationConfig = {
       temperature: 0.1,
+      maxOutputTokens: 2048,
       responseMimeType: 'application/json',
     };
     if (thinkingConfig) {
@@ -138,8 +140,8 @@
   }
 
   async function callGenerateContent(apiKey, model, parts) {
-    // Zkusí vypnout thinking (nejdřív thinkingBudget: 0, pak thinkingLevel: 'minimal', pak bez něj)
-    const configs = [{ thinkingBudget: 0 }, { thinkingLevel: 'minimal' }, null];
+    // Gemini 3.x používá thinkingLevel, starší thinkingBudget; pokud ani jedno nezná, pošle bez něj
+    const configs = [{ thinkingLevel: 'minimal' }, { thinkingBudget: 0 }, null];
     let lastRes = null;
 
     for (const cfg of configs) {
@@ -148,9 +150,9 @@
       lastRes = res;
 
       const msg = (res.json?.error?.message || '').toLowerCase();
-      const isThinkingConfigErr =
+      const isConfigErr =
         res.status === 400 && (msg.includes('thinking') || msg.includes('unknown name'));
-      if (!isThinkingConfigErr) {
+      if (!isConfigErr) {
         return res;
       }
     }
@@ -178,29 +180,10 @@
       });
     }
 
-    const prompt = `Jsi přesný OCR extraktor dat z fitness aplikací.
-Z přiložených screenshotů jednoho tréninku vyčti všechny cviky a jejich série.
-Pokud je screenshotů více a překrývají se, duplicitní série odstraň a každou sérii uveď jen jednou ve správném pořadí.
-
-Vrať POUZE čistý validní JSON přesně v tomto formátu:
-{
-  "name": "název tréninku (např. Push, Pull, Legs nebo název ze screenshotu; pokud není vidět, odhadni Push/Pull/Legs podle cviků)",
-  "date": "YYYY-MM-DD pokud je na screenshotu čitelné datum, jinak null",
-  "duration_min": číslo v minutách pokud je vidět délka tréninku, jinak null,
-  "sets": [
-    {
-      "exercise": "název cviku",
-      "weight_kg": číslo v kg (desetinnou čárku převeď na tečku; u vlastní váhy bez zátěže dej 0),
-      "reps": celé číslo opakování,
-      "is_warmup": true pokud je série označená jako zahřívací (W / Warmup / Rozcvičení), jinak false
-    }
-  ]
-}
-
-Pravidla:
-- Pokud je u série zapsáno např. "3x10 60kg", rozbal ji na 3 samostatné objekty v poli "sets".
-- Pokud je váha v librách (lb/lbs), přepočítej ji na kg (× 0.4536, zaokrouhli na 0.5).
-- Nepřidávej žádný text mimo JSON.`;
+    const prompt = `Vyčti ze screenshotů tréninku všechny cviky a série. Duplicity z překryvu odstraň.
+Vrať POUZE validní JSON:
+{"name":"Push/Pull/Legs nebo název","date":"YYYY-MM-DD nebo null","duration_min":číslo nebo null,"sets":[{"exercise":"název","weight_kg":číslo,"reps":číslo,"is_warmup":false}]}
+Pravidla: "3x10 60kg" rozbal na 3 objekty; lb přepočítej na kg (×0.4536); vlastní váha = 0; bez textu mimo JSON.`;
 
     parts.push({ text: prompt });
 
@@ -210,7 +193,7 @@ Pravidla:
     if (cached) {
       candidates = [cached];
     } else {
-      setStatus('Hledám dostupný Gemini model…');
+      setStatus('Hledám dostupné Gemini modely…');
       candidates = await discoverFlashModels(apiKey);
     }
 
@@ -222,9 +205,11 @@ Pravidla:
     let lastError = 'Nepodařilo se zpracovat screenshot.';
 
     const tryList = async (list) => {
-      for (const model of list.slice(0, 3)) {
+      const subset = list.slice(0, 4);
+      for (let i = 0; i < subset.length; i++) {
+        const model = subset[i];
         const started = Date.now();
-        const label = `Čtu ${imageList.length} ${imageList.length === 1 ? 'fotku' : 'fotky'} přes ${model}`;
+        const label = `Čtu přes ${model} (${i + 1}/${subset.length})`;
         setStatus(`${label}… 0 s`);
         const tick = setInterval(() => {
           const sec = Math.floor((Date.now() - started) / 1000);
@@ -241,13 +226,18 @@ Pravidla:
           }
           const msg = res.json?.error?.message || `Chyba API (${res.status})`;
           lastError = `${model}: ${msg}`;
-          if (res.status === 401 || res.status === 403 || res.status === 429) {
+          console.warn('[WorkoutOCR]', lastError);
+          if (res.status === 401 || res.status === 403) {
             throw new Error(lastError);
           }
         } catch (err) {
           clearInterval(tick);
           lastError = `${model}: ${err.message}`;
-          throw new Error(lastError);
+          console.warn('[WorkoutOCR]', lastError);
+          if (/401|403|API key/i.test(err.message)) {
+            throw new Error(lastError);
+          }
+          // Při timeoutu nebo chybě modelu pokračuje na další model v seznamu
         }
       }
       return null;
@@ -257,7 +247,7 @@ Pravidla:
 
     if (!responseJson && cached) {
       localStorage.removeItem(MODEL_CACHE_KEY);
-      setStatus('Hledám náhradní Gemini model…');
+      setStatus('Uložený model neodpověděl, zkouším další…');
       const fresh = (await discoverFlashModels(apiKey)).filter((m) => m !== cached);
       if (fresh.length) {
         responseJson = await tryList(fresh);
