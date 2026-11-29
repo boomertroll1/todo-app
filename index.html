@@ -18,7 +18,7 @@
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4"></script>
   <script src="./stats.js" defer></script>
   <script src="./gym.js" defer></script>
-  <script src="./body_analytics.js" defer></script>
+  <script src="./body_analytics.js?v=2" defer></script>
   <script src="./workouts.js" defer></script>
   <script src="./workout_ocr.js?v=4" defer></script>
   <script src="./restday.js" defer></script>
@@ -610,6 +610,22 @@
           <div class="card chart-card">
             <h3>Kalorický podíl maker (průměr 30 dní)</h3>
             <div class="chart-wrap"><canvas id="adv-macro-pie-chart"></canvas></div>
+          </div>
+          <div class="card chart-card">
+            <h3>Kalorická bilance & kumulativní součet (30 dní)</h3>
+            <div class="chart-wrap"><canvas id="adv-balance-chart"></canvas></div>
+          </div>
+          <div class="card chart-card">
+            <h3>Klouzavé TDEE vs. příjem (14d okno · 60 dní)</h3>
+            <div class="chart-wrap"><canvas id="adv-tdee-chart"></canvas></div>
+          </div>
+          <div class="card chart-card">
+            <h3>Profil dnů v týdnu (Po–Ne · Kcal & Kroky)</h3>
+            <div class="chart-wrap"><canvas id="adv-dow-chart"></canvas></div>
+          </div>
+          <div class="card chart-card">
+            <h3>Odchylky vody / glykogenu (Váha − EWMA · 30 dní)</h3>
+            <div class="chart-wrap"><canvas id="adv-residuals-chart"></canvas></div>
           </div>
         </div>
       </section>

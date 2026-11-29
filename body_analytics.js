@@ -10,6 +10,10 @@ window.BodyAnalyticsModule = (() => {
     macrosStack: null,
     macroPie: null,
     weekly: null,
+    balance: null,
+    tdeeTrend: null,
+    dow: null,
+    residuals: null,
   };
 
   const el = {};
@@ -20,6 +24,10 @@ window.BodyAnalyticsModule = (() => {
     el.macrosCanvas = document.getElementById('adv-macros-stack-chart');
     el.pieCanvas = document.getElementById('adv-macro-pie-chart');
     el.weeklyCanvas = document.getElementById('adv-weekly-chart');
+    el.balanceCanvas = document.getElementById('adv-balance-chart');
+    el.tdeeCanvas = document.getElementById('adv-tdee-chart');
+    el.dowCanvas = document.getElementById('adv-dow-chart');
+    el.residualsCanvas = document.getElementById('adv-residuals-chart');
   }
 
   function num(v) {
@@ -87,10 +95,15 @@ window.BodyAnalyticsModule = (() => {
     return Math.floor(Date.UTC(y, m - 1, d) / 86400000);
   }
 
-  function isWeekend(dateStr) {
+  function getDayOfWeekMon0(dateStr) {
     const [y, m, d] = dateStr.split('-').map(Number);
-    const dow = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
-    return dow === 0 || dow === 6;
+    const dow = new Date(Date.UTC(y, m - 1, d)).getUTCDay(); // 0=Ne..6=So
+    return dow === 0 ? 6 : dow - 1; // 0=Po..6=Ne
+  }
+
+  function isWeekend(dateStr) {
+    const idx = getDayOfWeekMon0(dateStr);
+    return idx === 5 || idx === 6;
   }
 
   function formatDateCZ(dateObj) {
@@ -286,7 +299,7 @@ window.BodyAnalyticsModule = (() => {
       }
     }
 
-    // 4. Bílkoviny na kg váhy (aktuální i cílová váha)
+    // 4. Bílkoviny na kg váhy
     const prot30 = last30.map((l) => num(l.protein_g)).filter((v) => v != null);
     const avgProt = mean(prot30);
     const protPerKg = avgProt != null && avgWeight7 ? avgProt / avgWeight7 : null;
@@ -326,7 +339,7 @@ window.BodyAnalyticsModule = (() => {
         ? Math.round((steps30.filter((s) => s >= targetSteps).length / steps30.length) * 100)
         : null;
 
-    // 8. Gym den vs. Rest den (kroky a kalorie)
+    // 8. Gym den vs. Rest den
     const gymDays = last30.filter((l) => (l.day_type || 'gym') === 'gym');
     const restDays = last30.filter((l) => l.day_type === 'rest');
     const gymSteps = mean(gymDays.map((l) => num(l.steps)).filter((v) => v != null));
@@ -334,7 +347,7 @@ window.BodyAnalyticsModule = (() => {
     const gymKcal = mean(gymDays.map(getKcal).filter((v) => v != null));
     const restKcal = mean(restDays.map(getKcal).filter((v) => v != null));
 
-    // 9. Všední den (Po–Pá) vs. Víkend (So–Ne)
+    // 9. Všední den vs. Víkend
     const weekdayLogs = last30.filter((l) => l.log_date && !isWeekend(l.log_date));
     const weekendLogs = last30.filter((l) => l.log_date && isWeekend(l.log_date));
     const wdKcal = mean(weekdayLogs.map(getKcal).filter((v) => v != null));
@@ -354,7 +367,7 @@ window.BodyAnalyticsModule = (() => {
     const totalSteps30 = steps30.reduce((a, b) => a + b, 0);
     const estKm30 = totalSteps30 > 0 ? (totalSteps30 * 0.76) / 1000 : null;
 
-    // 11. Spánková kvalita & stabilita (σ)
+    // 11. Spánek
     const sleep30 = last30.map((l) => num(l.sleep_hours)).filter((v) => v != null);
     const sleep7 = last7.map((l) => num(l.sleep_hours)).filter((v) => v != null);
     const avgSleep30 = mean(sleep30);
@@ -364,7 +377,7 @@ window.BodyAnalyticsModule = (() => {
       ? Math.round((sleep30.filter((s) => s >= 7.5).length / sleep30.length) * 100)
       : null;
 
-    // 12. Korelace (Pearsonovo r) přes sousední dny (t -> t+1) za posledních 60 dní
+    // 12. Korelace (Pearsonovo r)
     const last60 = logs.slice(-60);
     const carbX = [];
     const carbNextDw = [];
@@ -756,6 +769,260 @@ window.BodyAnalyticsModule = (() => {
             x: { ticks: { color: '#94a3b8' }, grid: { color: 'rgba(255,255,255,0.04)' } },
             y: { position: 'left', ticks: { color: '#67e8f9' }, grid: { color: 'rgba(255,255,255,0.05)' } },
             y1: { position: 'right', ticks: { color: '#6ee7b7' }, grid: { drawOnChartArea: false } },
+          },
+        },
+      });
+    }
+
+    // GRAF 5: Denní kalorická bilance + kumulativní součet (30 dní)
+    if (el.balanceCanvas) {
+      destroyChart('balance');
+      const last30 = logs.slice(-30);
+      const refKcal = estimateTdeeForWindow(last30, 5) ?? getTargetKcal(profile);
+      const kLogs = last30.filter((l) => getKcal(l) != null);
+
+      const labels = kLogs.map((l) => shortDate(l.log_date));
+      const dailyDiffs = refKcal != null ? kLogs.map((l) => Math.round(getKcal(l) - refKcal)) : [];
+      let running = 0;
+      const cumDiffs = dailyDiffs.map((d) => {
+        running += d;
+        return running;
+      });
+
+      charts.balance = new Chart(el.balanceCanvas, {
+        type: 'bar',
+        data: {
+          labels,
+          datasets: [
+            {
+              label: refKcal != null ? `Denní bilance (vs. ${refKcal} kcal)` : 'Denní bilance',
+              data: dailyDiffs,
+              backgroundColor: dailyDiffs.map((v) =>
+                v <= 0 ? 'rgba(16, 185, 129, 0.72)' : 'rgba(244, 63, 94, 0.72)'
+              ),
+              borderRadius: 3,
+              yAxisID: 'y',
+            },
+            {
+              label: 'Kumulativní bilance (kcal)',
+              type: 'line',
+              data: cumDiffs,
+              borderColor: '#facc15',
+              backgroundColor: '#facc15',
+              borderWidth: 2.2,
+              pointRadius: 2,
+              tension: 0.25,
+              yAxisID: 'y1',
+            },
+          ],
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          interaction: { mode: 'index', intersect: false },
+          plugins: {
+            legend: { labels: { color: '#94a3b8', boxWidth: 11, font: { size: 11 } } },
+          },
+          scales: {
+            x: { ticks: { color: '#94a3b8', maxTicksLimit: 8 }, grid: { color: 'rgba(255,255,255,0.04)' } },
+            y: { position: 'left', ticks: { color: '#cbd5e1' }, grid: { color: 'rgba(255,255,255,0.05)' } },
+            y1: { position: 'right', ticks: { color: '#fde047' }, grid: { drawOnChartArea: false } },
+          },
+        },
+      });
+    }
+
+    // GRAF 6: Klouzavé adaptivní TDEE vs. 14d průměr příjmu (posledních 60 dní)
+    if (el.tdeeCanvas) {
+      destroyChart('tdeeTrend');
+      const startIdx = Math.max(0, logs.length - 60);
+      const labels = [];
+      const tdeeSeries = [];
+      const intakeSeries = [];
+
+      for (let i = startIdx; i < logs.length; i++) {
+        const cur = logs[i];
+        if (!cur?.log_date) continue;
+        const winStart = Math.max(0, i - 13);
+        const win = logs.slice(winStart, i + 1);
+        const tdee = estimateTdeeForWindow(win, 5);
+        const kcals = win.map(getKcal).filter((v) => v != null);
+        const avgIn = kcals.length >= 4 ? Math.round(mean(kcals)) : null;
+
+        if (tdee != null || avgIn != null) {
+          labels.push(shortDate(cur.log_date));
+          tdeeSeries.push(tdee);
+          intakeSeries.push(avgIn);
+        }
+      }
+
+      charts.tdeeTrend = new Chart(el.tdeeCanvas, {
+        type: 'line',
+        data: {
+          labels,
+          datasets: [
+            {
+              label: 'Odhad TDEE (14d okno)',
+              data: tdeeSeries,
+              borderColor: '#a855f7',
+              backgroundColor: 'rgba(168, 85, 247, 0.14)',
+              borderWidth: 2.3,
+              pointRadius: 1.5,
+              spanGaps: true,
+              tension: 0.3,
+              fill: false,
+            },
+            {
+              label: 'Průměrný příjem (14d)',
+              data: intakeSeries,
+              borderColor: '#00f0ff',
+              backgroundColor: 'rgba(0, 240, 255, 0.12)',
+              borderWidth: 2,
+              borderDash: [5, 4],
+              pointRadius: 1.5,
+              spanGaps: true,
+              tension: 0.3,
+              fill: false,
+            },
+          ],
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          interaction: { mode: 'index', intersect: false },
+          plugins: {
+            legend: { labels: { color: '#94a3b8', boxWidth: 11, font: { size: 11 } } },
+          },
+          scales: {
+            x: { ticks: { color: '#94a3b8', maxTicksLimit: 8 }, grid: { color: 'rgba(255,255,255,0.04)' } },
+            y: { ticks: { color: '#cbd5e1' }, grid: { color: 'rgba(255,255,255,0.05)' } },
+          },
+        },
+      });
+    }
+
+    // GRAF 7: Profil dnů v týdnu (Po–Ne · Kalorie & Kroky za posledních 60 dní)
+    if (el.dowCanvas) {
+      destroyChart('dow');
+      const dayNames = ['Po', 'Út', 'St', 'Čt', 'Pá', 'So', 'Ne'];
+      const buckets = Array.from({ length: 7 }, () => ({ kcals: [], steps: [] }));
+
+      logs.slice(-60).forEach((l) => {
+        if (!l.log_date) return;
+        const idx = getDayOfWeekMon0(l.log_date);
+        const k = getKcal(l);
+        const s = num(l.steps);
+        if (k != null) buckets[idx].kcals.push(k);
+        if (s != null) buckets[idx].steps.push(s);
+      });
+
+      const avgKcals = buckets.map((b) => (b.kcals.length ? Math.round(mean(b.kcals)) : null));
+      const avgSteps = buckets.map((b) => (b.steps.length ? Math.round(mean(b.steps)) : null));
+
+      charts.dow = new Chart(el.dowCanvas, {
+        type: 'bar',
+        data: {
+          labels: dayNames,
+          datasets: [
+            {
+              label: 'Průměr kcal',
+              data: avgKcals,
+              backgroundColor: dayNames.map((_, i) =>
+                i >= 5 ? 'rgba(244, 114, 182, 0.72)' : 'rgba(59, 130, 246, 0.68)'
+              ),
+              borderRadius: 5,
+              yAxisID: 'y',
+            },
+            {
+              label: 'Průměr kroků',
+              type: 'line',
+              data: avgSteps,
+              borderColor: '#10b981',
+              backgroundColor: '#10b981',
+              borderWidth: 2.4,
+              pointRadius: 3.5,
+              spanGaps: true,
+              tension: 0.25,
+              yAxisID: 'y1',
+            },
+          ],
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          interaction: { mode: 'index', intersect: false },
+          plugins: {
+            legend: { labels: { color: '#94a3b8', boxWidth: 11, font: { size: 11 } } },
+          },
+          scales: {
+            x: { ticks: { color: '#cbd5e1' }, grid: { color: 'rgba(255,255,255,0.04)' } },
+            y: { position: 'left', ticks: { color: '#93c5fd' }, grid: { color: 'rgba(255,255,255,0.05)' } },
+            y1: { position: 'right', ticks: { color: '#6ee7b7' }, grid: { drawOnChartArea: false } },
+          },
+        },
+      });
+    }
+
+    // GRAF 8: Denní odchylky od EWMA trendu (voda / glykogen · posledních 30 vážení)
+    if (el.residualsCanvas) {
+      destroyChart('residuals');
+      const wLogs60 = logs.filter((l) => num(l.weight_kg) != null).slice(-60);
+      const vals60 = wLogs60.map((l) => num(l.weight_kg));
+      const ewma60 = computeEWMA(vals60, 0.25);
+      const allRes = vals60.map((v, i) => Number((v - ewma60[i]).toFixed(2)));
+
+      const sliceStart = Math.max(0, wLogs60.length - 30);
+      const labels = wLogs60.slice(sliceStart).map((l) => shortDate(l.log_date));
+      const res30 = allRes.slice(sliceStart);
+      const sigma = stdDev(res30) || 0;
+
+      const datasets = [
+        {
+          label: 'Odchylka od EWMA (kg)',
+          data: res30,
+          backgroundColor: res30.map((v) =>
+            v >= 0 ? 'rgba(244, 63, 94, 0.72)' : 'rgba(0, 240, 255, 0.72)'
+          ),
+          borderRadius: 3,
+        },
+      ];
+
+      if (sigma > 0.02 && labels.length) {
+        datasets.push(
+          {
+            label: `+1σ (+${sigma.toFixed(2)} kg)`,
+            type: 'line',
+            data: labels.map(() => Number(sigma.toFixed(2))),
+            borderColor: 'rgba(250, 204, 21, 0.55)',
+            borderDash: [4, 4],
+            borderWidth: 1.3,
+            pointRadius: 0,
+          },
+          {
+            label: `-1σ (-${sigma.toFixed(2)} kg)`,
+            type: 'line',
+            data: labels.map(() => Number((-sigma).toFixed(2))),
+            borderColor: 'rgba(250, 204, 21, 0.55)',
+            borderDash: [4, 4],
+            borderWidth: 1.3,
+            pointRadius: 0,
+          }
+        );
+      }
+
+      charts.residuals = new Chart(el.residualsCanvas, {
+        type: 'bar',
+        data: { labels, datasets },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          interaction: { mode: 'index', intersect: false },
+          plugins: {
+            legend: { labels: { color: '#94a3b8', boxWidth: 11, font: { size: 11 } } },
+          },
+          scales: {
+            x: { ticks: { color: '#94a3b8', maxTicksLimit: 8 }, grid: { color: 'rgba(255,255,255,0.04)' } },
+            y: { ticks: { color: '#cbd5e1' }, grid: { color: 'rgba(255,255,255,0.05)' } },
           },
         },
       });
