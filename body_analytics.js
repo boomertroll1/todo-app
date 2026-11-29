@@ -22,18 +22,24 @@ window.BodyAnalyticsModule = (() => {
     el.weeklyCanvas = document.getElementById('adv-weekly-chart');
   }
 
-  function getKcal(l) {
-    const v = l?.calories ?? l?.kcal;
+  function num(v) {
     return v != null && v !== '' && !Number.isNaN(Number(v)) ? Number(v) : null;
+  }
+
+  function getKcal(l) {
+    return num(l?.calories ?? l?.kcal);
   }
 
   function getTargetKcal(p) {
-    const v = p?.target_calories ?? p?.target_kcal;
-    return v != null && !Number.isNaN(Number(v)) ? Number(v) : null;
+    return num(p?.target_calories ?? p?.target_kcal);
   }
 
-  function num(v) {
-    return v != null && v !== '' && !Number.isNaN(Number(v)) ? Number(v) : null;
+  function getTargetProtein(p) {
+    return num(p?.target_protein_g ?? p?.target_protein);
+  }
+
+  function getTargetSteps(p) {
+    return num(p?.target_steps ?? p?.steps_target);
   }
 
   function mean(arr) {
@@ -48,13 +54,50 @@ window.BodyAnalyticsModule = (() => {
     return Math.sqrt(variance);
   }
 
+  function pearsonR(xs, ys) {
+    const n = Math.min(xs.length, ys.length);
+    if (n < 5) return null;
+    const mx = mean(xs.slice(0, n));
+    const my = mean(ys.slice(0, n));
+    let numSum = 0;
+    let dx2 = 0;
+    let dy2 = 0;
+    for (let i = 0; i < n; i++) {
+      const dx = xs[i] - mx;
+      const dy = ys[i] - my;
+      numSum += dx * dy;
+      dx2 += dx * dx;
+      dy2 += dy * dy;
+    }
+    const den = Math.sqrt(dx2 * dy2);
+    return den > 0 ? numSum / den : null;
+  }
+
+  function computeEWMA(values, alpha = 0.25) {
+    if (!values.length) return [];
+    const out = [values[0]];
+    for (let i = 1; i < values.length; i++) {
+      out.push(alpha * values[i] + (1 - alpha) * out[i - 1]);
+    }
+    return out;
+  }
+
   function dayIndexFromDateStr(str) {
     const [y, m, d] = str.split('-').map(Number);
     return Math.floor(Date.UTC(y, m - 1, d) / 86400000);
   }
 
+  function isWeekend(dateStr) {
+    const [y, m, d] = dateStr.split('-').map(Number);
+    const dow = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+    return dow === 0 || dow === 6;
+  }
+
+  function formatDateCZ(dateObj) {
+    return `${dateObj.getDate()}. ${dateObj.getMonth() + 1}. ${dateObj.getFullYear()}`;
+  }
+
   function linearRegression(points) {
-    // points: [{ x, y }]
     const n = points.length;
     if (n < 2) return null;
     const meanX = mean(points.map((p) => p.x));
@@ -80,6 +123,21 @@ window.BodyAnalyticsModule = (() => {
     return { slope, intercept, r2 };
   }
 
+  function estimateTdeeForWindow(windowLogs, minWeights = 5) {
+    const wPts = windowLogs
+      .filter((l) => num(l.weight_kg) != null)
+      .map((l) => ({ x: dayIndexFromDateStr(l.log_date), y: num(l.weight_kg) }));
+    const kcals = windowLogs.map(getKcal).filter((v) => v != null);
+    if (wPts.length < minWeights || kcals.length < minWeights) return null;
+    const spanDays = wPts[wPts.length - 1].x - wPts[0].x;
+    if (spanDays < 5) return null;
+    const reg = linearRegression(wPts);
+    if (!reg) return null;
+    const avgKcal = mean(kcals);
+    const raw = avgKcal - reg.slope * 7700;
+    return raw > 1000 && raw < 6000 ? Math.round(raw) : null;
+  }
+
   function getISOWeekLabel(dateStr) {
     const [y, m, d] = dateStr.split('-').map(Number);
     const tmp = new Date(Date.UTC(y, m - 1, d));
@@ -92,6 +150,14 @@ window.BodyAnalyticsModule = (() => {
 
   function shortDate(dateStr) {
     return dateStr.slice(5).split('-').reverse().join('.');
+  }
+
+  function describeCorr(r) {
+    if (r == null) return 'Potřeba 5+ po sobě jdoucích dnů';
+    const abs = Math.abs(r);
+    const strength = abs >= 0.5 ? 'silná' : abs >= 0.25 ? 'střední' : 'slabá';
+    const dir = r > 0.1 ? 'kladná' : r < -0.1 ? 'záporná' : 'téměř nulová';
+    return `${dir}, ${strength} korelace`;
   }
 
   async function loadAll() {
@@ -114,39 +180,72 @@ window.BodyAnalyticsModule = (() => {
     const last14 = logs.slice(-14);
     const last7 = logs.slice(-7);
 
-    // 1. Váha & lineární regrese (posledních 30 záznamů s váhou)
-    const weightLogs = logs
-      .filter((l) => num(l.weight_kg) != null)
-      .slice(-30);
+    // 1. Váha, OLS (30d & 14d) a EWMA + detekce vody
+    const weightLogs30 = logs.filter((l) => num(l.weight_kg) != null).slice(-30);
+    const weightLogs14 = weightLogs30.slice(-14);
 
-    const wPoints = weightLogs.map((l) => ({
+    const wPoints30 = weightLogs30.map((l) => ({
       x: dayIndexFromDateStr(l.log_date),
       y: num(l.weight_kg),
     }));
-    const reg = linearRegression(wPoints);
-    const slopeWeek = reg ? reg.slope * 7 : null;
+    const wPoints14 = weightLogs14.map((l) => ({
+      x: dayIndexFromDateStr(l.log_date),
+      y: num(l.weight_kg),
+    }));
 
+    const reg30 = linearRegression(wPoints30);
+    const reg14 = wPoints14.length >= 4 ? linearRegression(wPoints14) : null;
+    const slopeWeek30 = reg30 ? reg30.slope * 7 : null;
+    const slopeWeek14 = reg14 ? reg14.slope * 7 : null;
+
+    const wVals30 = weightLogs30.map((l) => num(l.weight_kg));
     const wVals14 = last14.map((l) => num(l.weight_kg)).filter((v) => v != null);
-    const wVals30 = weightLogs.map((l) => num(l.weight_kg));
-    const wStd = stdDev(wVals14.length >= 3 ? wVals14 : wVals30);
-    const wMin = wVals30.length ? Math.min(...wVals30) : null;
-    const wMax = wVals30.length ? Math.max(...wVals30) : null;
-    const avgWeight7 = mean(last7.map((l) => num(l.weight_kg)).filter((v) => v != null)) ??
-      (wVals30.length ? wVals30[wVals30.length - 1] : null);
+    const ewma30 = computeEWMA(wVals30, 0.25);
+    const latestWeight = wVals30.length ? wVals30[wVals30.length - 1] : null;
+    const latestEwma = ewma30.length ? ewma30[ewma30.length - 1] : null;
+    const waterDiff = latestWeight != null && latestEwma != null ? latestWeight - latestEwma : null;
+    const ewmaResiduals = wVals30.map((v, i) => v - ewma30[i]);
+    const resStd = stdDev(ewmaResiduals);
+    const waterZ = waterDiff != null && resStd && resStd > 0.02 ? waterDiff / resStd : null;
 
-    // 2. Odhad reálného TDEE (průměrný příjem − denní změna váhy × 7700 kcal/kg)
-    const kcal30 = last30.map(getKcal).filter((v) => v != null);
-    const avgKcal30 = mean(kcal30);
-    let estTdee = null;
-    if (avgKcal30 != null && reg && wPoints.length >= 5) {
-      const spanDays = wPoints[wPoints.length - 1].x - wPoints[0].x;
-      if (spanDays >= 5) {
-        const rawTdee = avgKcal30 - reg.slope * 7700;
-        if (rawTdee > 1000 && rawTdee < 6000) estTdee = Math.round(rawTdee);
-      }
+    let waterLabel = 'Potřeba více vážení';
+    if (waterDiff != null) {
+      const zTxt = waterZ != null ? ` (z = ${waterZ >= 0 ? '+' : ''}${waterZ.toFixed(1)}σ)` : '';
+      if (waterZ != null && waterZ >= 1.2) waterLabel = `Pravděpodobně voda${zTxt}`;
+      else if (waterZ != null && waterZ <= -1.2) waterLabel = `Nízká voda / whoosh${zTxt}`;
+      else waterLabel = `V normě kolem trendu${zTxt}`;
     }
 
-    // 3. BMI & ETA k cílové váze
+    // Volatilita (σ & CV %)
+    const wStd = stdDev(wVals14.length >= 4 ? wVals14 : wVals30);
+    const wMean = mean(wVals14.length >= 4 ? wVals14 : wVals30);
+    const wCv = wStd != null && wMean ? (wStd / wMean) * 100 : null;
+    const wMin = wVals30.length ? Math.min(...wVals30) : null;
+    const wMax = wVals30.length ? Math.max(...wVals30) : null;
+    const avgWeight7 =
+      mean(last7.map((l) => num(l.weight_kg)).filter((v) => v != null)) ?? latestWeight;
+
+    // 2. Adaptivní TDEE (14d vs 30d) & kumulativní bilance
+    const estTdee30 = estimateTdeeForWindow(last30, 5);
+    const estTdee14 = estimateTdeeForWindow(last14, 4);
+    const activeTdee = estTdee14 ?? estTdee30;
+    const tdeeDelta = estTdee14 != null && estTdee30 != null ? estTdee14 - estTdee30 : null;
+
+    const kcal30 = last30.map(getKcal).filter((v) => v != null);
+    const avgKcal30 = mean(kcal30);
+    const targetKcal = getTargetKcal(profile);
+    const dailyBalance =
+      avgKcal30 != null && estTdee30 != null
+        ? Math.round(avgKcal30 - estTdee30)
+        : avgKcal30 != null && targetKcal != null
+        ? Math.round(avgKcal30 - targetKcal)
+        : null;
+
+    const cumBalance30 =
+      dailyBalance != null && kcal30.length >= 5 ? Math.round(dailyBalance * kcal30.length) : null;
+    const theoFatKg30 = cumBalance30 != null ? cumBalance30 / 7700 : null;
+
+    // 3. BMI, Dynamické ETA & doporučená úprava kcal pro tempo 0.5 % váhy/týden
     const heightCm = num(profile?.height_cm);
     const targetWeight = num(profile?.target_weight_kg);
     const bmi =
@@ -154,23 +253,44 @@ window.BodyAnalyticsModule = (() => {
         ? avgWeight7 / Math.pow(heightCm / 100, 2)
         : null;
 
-    let etaText = 'Nastav cíl v profilu';
-    if (targetWeight != null && avgWeight7 != null) {
-      const diff = targetWeight - avgWeight7;
+    let etaVal = '—';
+    let etaSub = 'Nastav cílovou váhu v profilu';
+    if (targetWeight != null && latestEwma != null) {
+      const diff = targetWeight - latestEwma;
+      const activeSlope = slopeWeek14 ?? slopeWeek30;
       if (Math.abs(diff) < 0.25) {
-        etaText = 'Cílová váha splněna!';
-      } else if (slopeWeek != null && Math.abs(slopeWeek) >= 0.05 && Math.sign(diff) === Math.sign(slopeWeek)) {
-        const weeks = Math.round(Math.abs(diff / slopeWeek));
-        etaText = `≈ ${weeks} týdnů (${diff > 0 ? '+' : ''}${diff.toFixed(1)} kg)`;
+        etaVal = 'Splněno!';
+        etaSub = `EWMA ${latestEwma.toFixed(1)} kg vs. cíl ${targetWeight} kg`;
       } else {
-        etaText = `Zbývá ${diff > 0 ? '+' : ''}${diff.toFixed(1)} kg`;
+        const idealWeeklyKg = Math.sign(diff) * latestEwma * 0.005;
+        const idealDailyDelta = Math.round((idealWeeklyKg / 7) * 7700);
+        const recKcal = activeTdee != null ? Math.round(activeTdee + idealDailyDelta) : null;
+
+        if (activeSlope != null && Math.abs(activeSlope) >= 0.05 && Math.sign(diff) === Math.sign(activeSlope)) {
+          const daysToGoal = Math.round((Math.abs(diff) / Math.abs(activeSlope)) * 7);
+          if (daysToGoal <= 1095) {
+            const etaDate = new Date();
+            etaDate.setDate(etaDate.getDate() + daysToGoal);
+            etaVal = formatDateCZ(etaDate);
+            etaSub = `≈ ${Math.round(daysToGoal / 7)} týdnů · ${recKcal ? `0.5%/t ≈ ${recKcal} kcal` : `zbývá ${diff > 0 ? '+' : ''}${diff.toFixed(1)} kg`}`;
+          } else {
+            etaVal = `${diff > 0 ? '+' : ''}${diff.toFixed(1)} kg`;
+            etaSub = recKcal ? `Pro 0.5 %/t jez ≈ ${recKcal} kcal/d` : 'Pomalé tempo';
+          }
+        } else {
+          etaVal = `${diff > 0 ? '+' : ''}${diff.toFixed(1)} kg`;
+          etaSub = recKcal
+            ? `Pro 0.5 %/t jez ≈ ${recKcal.toLocaleString('cs-CZ')} kcal/d`
+            : 'Aktuální trend nejde k cíli';
+        }
       }
     }
 
-    // 4. Bílkoviny na kg váhy
+    // 4. Bílkoviny na kg váhy (aktuální i cílová váha)
     const prot30 = last30.map((l) => num(l.protein_g)).filter((v) => v != null);
     const avgProt = mean(prot30);
     const protPerKg = avgProt != null && avgWeight7 ? avgProt / avgWeight7 : null;
+    const protPerTargetKg = avgProt != null && targetWeight ? avgProt / targetWeight : null;
 
     // 5. Makro poměr (% kalorií)
     const macroDays = last30.filter(
@@ -184,7 +304,29 @@ window.BodyAnalyticsModule = (() => {
     const pctC = macroKcalSum ? Math.round(((avgC * 4) / macroKcalSum) * 100) : 0;
     const pctF = macroKcalSum ? Math.max(0, 100 - pctP - pctC) : 0;
 
-    // 6. Gym den vs. Rest den (kroky a kalorie)
+    // 6. Kalorická adherence (±100 kcal od cíle) & MAE
+    let kcalAdhPct = null;
+    let kcalMae = null;
+    if (targetKcal != null && kcal30.length) {
+      const inBand = kcal30.filter((k) => Math.abs(k - targetKcal) <= 100).length;
+      kcalAdhPct = Math.round((inBand / kcal30.length) * 100);
+      kcalMae = Math.round(mean(kcal30.map((k) => Math.abs(k - targetKcal))));
+    }
+
+    // 7. Adherence bílkovin & kroků (30d)
+    const targetProt = getTargetProtein(profile);
+    const targetSteps = getTargetSteps(profile);
+    const steps30 = last30.map((l) => num(l.steps)).filter((v) => v != null);
+    const protHitPct =
+      targetProt != null && prot30.length
+        ? Math.round((prot30.filter((p) => p >= targetProt).length / prot30.length) * 100)
+        : null;
+    const stepsHitPct =
+      targetSteps != null && steps30.length
+        ? Math.round((steps30.filter((s) => s >= targetSteps).length / steps30.length) * 100)
+        : null;
+
+    // 8. Gym den vs. Rest den (kroky a kalorie)
     const gymDays = last30.filter((l) => (l.day_type || 'gym') === 'gym');
     const restDays = last30.filter((l) => l.day_type === 'rest');
     const gymSteps = mean(gymDays.map((l) => num(l.steps)).filter((v) => v != null));
@@ -192,53 +334,121 @@ window.BodyAnalyticsModule = (() => {
     const gymKcal = mean(gymDays.map(getKcal).filter((v) => v != null));
     const restKcal = mean(restDays.map(getKcal).filter((v) => v != null));
 
-    // 7. Spánková kvalita
+    // 9. Všední den (Po–Pá) vs. Víkend (So–Ne)
+    const weekdayLogs = last30.filter((l) => l.log_date && !isWeekend(l.log_date));
+    const weekendLogs = last30.filter((l) => l.log_date && isWeekend(l.log_date));
+    const wdKcal = mean(weekdayLogs.map(getKcal).filter((v) => v != null));
+    const weKcal = mean(weekendLogs.map(getKcal).filter((v) => v != null));
+    const wdSteps = mean(weekdayLogs.map((l) => num(l.steps)).filter((v) => v != null));
+    const weSteps = mean(weekendLogs.map((l) => num(l.steps)).filter((v) => v != null));
+
+    // 10. Energetická hustota dne & nachozené km (30d)
+    const energyPer1kPairs = last30
+      .map((l) => {
+        const k = getKcal(l);
+        const s = num(l.steps);
+        return k != null && s != null && s >= 1000 ? k / (s / 1000) : null;
+      })
+      .filter((v) => v != null);
+    const avgKcalPer1kSteps = mean(energyPer1kPairs);
+    const totalSteps30 = steps30.reduce((a, b) => a + b, 0);
+    const estKm30 = totalSteps30 > 0 ? (totalSteps30 * 0.76) / 1000 : null;
+
+    // 11. Spánková kvalita & stabilita (σ)
     const sleep30 = last30.map((l) => num(l.sleep_hours)).filter((v) => v != null);
     const sleep7 = last7.map((l) => num(l.sleep_hours)).filter((v) => v != null);
     const avgSleep30 = mean(sleep30);
     const avgSleep7 = mean(sleep7);
+    const sleepStd = stdDev(sleep30);
     const goodSleepPct = sleep30.length
       ? Math.round((sleep30.filter((s) => s >= 7.5).length / sleep30.length) * 100)
       : null;
 
-    // 8. Průměrný kalorický rozdíl oproti TDEE / cíli
-    const targetKcal = getTargetKcal(profile);
-    const dailyBalance =
-      avgKcal30 != null && estTdee != null
-        ? Math.round(avgKcal30 - estTdee)
-        : avgKcal30 != null && targetKcal != null
-        ? Math.round(avgKcal30 - targetKcal)
-        : null;
+    // 12. Korelace (Pearsonovo r) přes sousední dny (t -> t+1) za posledních 60 dní
+    const last60 = logs.slice(-60);
+    const carbX = [];
+    const carbNextDw = [];
+    const sleepX = [];
+    const sleepNextDw = [];
+
+    for (let i = 0; i < last60.length - 1; i++) {
+      const a = last60[i];
+      const b = last60[i + 1];
+      if (!a.log_date || !b.log_date) continue;
+      if (dayIndexFromDateStr(b.log_date) - dayIndexFromDateStr(a.log_date) !== 1) continue;
+
+      const wa = num(a.weight_kg);
+      const wb = num(b.weight_kg);
+      if (wa == null || wb == null) continue;
+      const dw = wb - wa;
+
+      const ca = num(a.carbs_g);
+      if (ca != null) {
+        carbX.push(ca);
+        carbNextDw.push(dw);
+      }
+      const sa = num(b.sleep_hours);
+      if (sa != null) {
+        sleepX.push(sa);
+        sleepNextDw.push(dw);
+      }
+    }
+    const rCarbsWeight = pearsonR(carbX, carbNextDw);
+    const rSleepWeight = pearsonR(sleepX, sleepNextDw);
 
     el.statsGrid.innerHTML = [
       `<div class="kpi-card kpi-glow">
+        <span class="kpi-label">EWMA trend & voda</span>
+        <span class="kpi-value kpi-accent mono">${latestEwma != null ? `${latestEwma.toFixed(2)} kg` : '—'}</span>
+        <span class="kpi-sub">${waterDiff != null ? `Dnes ${waterDiff >= 0 ? '+' : ''}${waterDiff.toFixed(2)} kg · ${waterLabel}` : waterLabel}</span>
+      </div>`,
+
+      `<div class="kpi-card kpi-glow">
         <span class="kpi-label">Lineární trend (OLS)</span>
-        <span class="kpi-value kpi-accent mono">${slopeWeek != null ? `${slopeWeek >= 0 ? '+' : ''}${slopeWeek.toFixed(2)} kg/t` : '—'}</span>
-        <span class="kpi-sub">${reg ? `R² = ${reg.r2.toFixed(2)} · 30d: ${slopeWeek >= 0 ? '+' : ''}${(reg.slope * 30).toFixed(2)} kg` : 'Potřeba min. 2 měření'}</span>
+        <span class="kpi-value kpi-accent mono">${slopeWeek30 != null ? `${slopeWeek30 >= 0 ? '+' : ''}${slopeWeek30.toFixed(2)} kg/t` : '—'}</span>
+        <span class="kpi-sub">${reg30 ? `R² = ${reg30.r2.toFixed(2)}${slopeWeek14 != null ? ` · 14d: ${slopeWeek14 >= 0 ? '+' : ''}${slopeWeek14.toFixed(2)} kg/t` : ''}` : 'Potřeba min. 2 měření'}</span>
       </div>`,
 
       `<div class="kpi-card">
-        <span class="kpi-label">Odhad reálného TDEE</span>
-        <span class="kpi-value mono">${estTdee != null ? `${estTdee.toLocaleString('cs-CZ')} kcal` : '—'}</span>
-        <span class="kpi-sub">${dailyBalance != null ? `Bilance: ${dailyBalance > 0 ? '+' : ''}${dailyBalance} kcal/d` : 'Potřeba 5+ dnů váhy a kcal'}</span>
+        <span class="kpi-label">Adaptivní TDEE (14d / 30d)</span>
+        <span class="kpi-value mono">${activeTdee != null ? `${activeTdee.toLocaleString('cs-CZ')} kcal` : '—'}</span>
+        <span class="kpi-sub">${tdeeDelta != null ? `14d vs 30d: ${tdeeDelta >= 0 ? '+' : ''}${tdeeDelta} kcal · Bilance ${dailyBalance >= 0 ? '+' : ''}${dailyBalance}` : dailyBalance != null ? `Bilance: ${dailyBalance > 0 ? '+' : ''}${dailyBalance} kcal/d` : 'Potřeba 5+ dnů váhy a kcal'}</span>
       </div>`,
 
       `<div class="kpi-card">
-        <span class="kpi-label">Volatilita váhy (σ)</span>
+        <span class="kpi-label">Dynamické ETA k cíli</span>
+        <span class="kpi-value mono">${etaVal}</span>
+        <span class="kpi-sub">${etaSub}</span>
+      </div>`,
+
+      `<div class="kpi-card">
+        <span class="kpi-label">Kumulativní bilance (30d)</span>
+        <span class="kpi-value mono">${cumBalance30 != null ? `${cumBalance30 > 0 ? '+' : ''}${cumBalance30.toLocaleString('cs-CZ')} kcal` : '—'}</span>
+        <span class="kpi-sub">${theoFatKg30 != null ? `Teoreticky ${theoFatKg30 > 0 ? '+' : ''}${theoFatKg30.toFixed(2)} kg tuku (${kcal30.length}d)` : 'Potřeba 5+ dnů dat'}</span>
+      </div>`,
+
+      `<div class="kpi-card">
+        <span class="kpi-label">Volatilita váhy (σ & CV)</span>
         <span class="kpi-value mono">${wStd != null ? `±${wStd.toFixed(2)} kg` : '—'}</span>
-        <span class="kpi-sub">${wMin != null ? `Rozpětí: ${wMin.toFixed(1)}–${wMax.toFixed(1)} kg` : 'Zatím málo měření'}</span>
+        <span class="kpi-sub">${wMin != null ? `CV ${wCv.toFixed(2)} % · Rozpětí ${wMin.toFixed(1)}–${wMax.toFixed(1)} kg` : 'Zatím málo měření'}</span>
       </div>`,
 
       `<div class="kpi-card">
-        <span class="kpi-label">BMI & Cesta k cíli</span>
-        <span class="kpi-value mono">${bmi != null ? bmi.toFixed(1) : '—'}</span>
-        <span class="kpi-sub">${etaText}</span>
+        <span class="kpi-label">Kalorická adherence (±100)</span>
+        <span class="kpi-value mono">${kcalAdhPct != null ? `${kcalAdhPct} %` : '—'}</span>
+        <span class="kpi-sub">${kcalMae != null ? `Prům. odchylka (MAE): ±${kcalMae} kcal` : 'Nastav cíl kalorií v profilu'}</span>
+      </div>`,
+
+      `<div class="kpi-card">
+        <span class="kpi-label">Plnění bílkovin & kroků</span>
+        <span class="kpi-value mono">${protHitPct != null || stepsHitPct != null ? `${protHitPct != null ? protHitPct + '%' : '—'} / ${stepsHitPct != null ? stepsHitPct + '%' : '—'}` : '—'}</span>
+        <span class="kpi-sub">30d úspěšnost cíle B / Kroky</span>
       </div>`,
 
       `<div class="kpi-card">
         <span class="kpi-label">Bílkoviny / kg váhy</span>
         <span class="kpi-value mono">${protPerKg != null ? `${protPerKg.toFixed(2)} g/kg` : '—'}</span>
-        <span class="kpi-sub">${avgProt != null ? `Průměr ${Math.round(avgProt)} g/den (30d)` : 'Zapisuj bílkoviny'}</span>
+        <span class="kpi-sub">${avgProt != null ? `Ø ${Math.round(avgProt)} g/d${protPerTargetKg ? ` · ${protPerTargetKg.toFixed(2)} g/kg cíle` : ''}` : 'Zapisuj bílkoviny'}</span>
       </div>`,
 
       `<div class="kpi-card">
@@ -254,9 +464,33 @@ window.BodyAnalyticsModule = (() => {
       </div>`,
 
       `<div class="kpi-card">
-        <span class="kpi-label">Kvalita spánku (7d / 30d)</span>
+        <span class="kpi-label">Po–Pá vs. Víkend (kcal)</span>
+        <span class="kpi-value mono">${wdKcal != null || weKcal != null ? `${wdKcal ? Math.round(wdKcal) : '—'} / ${weKcal ? Math.round(weKcal) : '—'}` : '—'}</span>
+        <span class="kpi-sub">${wdSteps || weSteps ? `Kroky: ${wdSteps ? (wdSteps / 1000).toFixed(1) + 'k' : '—'} vs. ${weSteps ? (weSteps / 1000).toFixed(1) + 'k' : '—'}` : 'Víkendový efekt (30d)'}</span>
+      </div>`,
+
+      `<div class="kpi-card">
+        <span class="kpi-label">Kvalita & stabilita spánku</span>
         <span class="kpi-value mono">${avgSleep7 != null ? `${avgSleep7.toFixed(1)}h` : avgSleep30 != null ? `${avgSleep30.toFixed(1)}h` : '—'}</span>
-        <span class="kpi-sub">${goodSleepPct != null ? `${goodSleepPct} % nocí ≥ 7.5 h (30d: ${avgSleep30.toFixed(1)}h)` : 'Zapisuj spánek'}</span>
+        <span class="kpi-sub">${goodSleepPct != null ? `${goodSleepPct} % ≥ 7.5h${sleepStd != null ? ` · σ ±${sleepStd.toFixed(1)}h` : ''}` : 'Zapisuj spánek'}</span>
+      </div>`,
+
+      `<div class="kpi-card">
+        <span class="kpi-label">Aktivita & hustota (30d)</span>
+        <span class="kpi-value mono">${estKm30 != null ? `${Math.round(estKm30)} km` : '—'}</span>
+        <span class="kpi-sub">${avgKcalPer1kSteps != null ? `${Math.round(avgKcalPer1kSteps)} kcal / 1k kroků · BMI ${bmi != null ? bmi.toFixed(1) : '—'}` : bmi != null ? `BMI: ${bmi.toFixed(1)}` : 'Zapisuj kroky'}</span>
+      </div>`,
+
+      `<div class="kpi-card">
+        <span class="kpi-label">Sacharidy → Váha (+1d)</span>
+        <span class="kpi-value mono">${rCarbsWeight != null ? `r = ${rCarbsWeight >= 0 ? '+' : ''}${rCarbsWeight.toFixed(2)}` : '—'}</span>
+        <span class="kpi-sub">${describeCorr(rCarbsWeight)}</span>
+      </div>`,
+
+      `<div class="kpi-card">
+        <span class="kpi-label">Spánek → Váha (+1d)</span>
+        <span class="kpi-value mono">${rSleepWeight != null ? `r = ${rSleepWeight >= 0 ? '+' : ''}${rSleepWeight.toFixed(2)}` : '—'}</span>
+        <span class="kpi-sub">${describeCorr(rSleepWeight)}</span>
       </div>`,
     ].join('');
   }
@@ -271,12 +505,13 @@ window.BodyAnalyticsModule = (() => {
   function renderCharts() {
     if (typeof Chart === 'undefined') return;
 
-    // GRAF 1: Lineární regrese váhy + ±1σ pásmo + cílová váha (až 60 dní)
+    // GRAF 1: Denní váha + EWMA trend + Lineární regrese (OLS) + ±1σ pásmo + cíl (až 60 dní)
     if (el.regCanvas) {
       destroyChart('regression');
       const wLogs = logs.filter((l) => num(l.weight_kg) != null).slice(-60);
       const labels = wLogs.map((l) => shortDate(l.log_date));
       const vals = wLogs.map((l) => num(l.weight_kg));
+      const ewmaVals = computeEWMA(vals, 0.25).map((v) => Number(v.toFixed(2)));
       const pts = wLogs.map((l) => ({ x: dayIndexFromDateStr(l.log_date), y: num(l.weight_kg) }));
       const reg = linearRegression(pts);
       const sigma = stdDev(vals) || 0;
@@ -290,11 +525,20 @@ window.BodyAnalyticsModule = (() => {
         {
           label: 'Denní váha (kg)',
           data: vals,
-          borderColor: '#00f0ff',
+          borderColor: 'rgba(0, 240, 255, 0.65)',
           backgroundColor: 'rgba(0, 240, 255, 0.2)',
-          pointRadius: 2.5,
-          borderWidth: 1.8,
-          tension: 0.25,
+          pointRadius: 2.3,
+          borderWidth: 1.5,
+          tension: 0.2,
+        },
+        {
+          label: 'EWMA trend',
+          data: ewmaVals,
+          borderColor: '#f472b6',
+          borderWidth: 2.4,
+          pointRadius: 0,
+          tension: 0.35,
+          fill: false,
         },
       ];
 
@@ -305,7 +549,7 @@ window.BodyAnalyticsModule = (() => {
             data: regLine,
             borderColor: '#facc15',
             borderDash: [6, 4],
-            borderWidth: 2.2,
+            borderWidth: 2.0,
             pointRadius: 0,
             fill: false,
           },
@@ -527,7 +771,6 @@ window.BodyAnalyticsModule = (() => {
     if (initializedListeners) return;
     initializedListeners = true;
 
-    // Automatické přepočítání po uložení denního logu nebo profilu v gym.js
     const dailyForm = document.getElementById('daily-log-form');
     if (dailyForm) {
       dailyForm.addEventListener('submit', () => {
