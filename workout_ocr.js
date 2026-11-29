@@ -1,6 +1,7 @@
 (() => {
   const API_KEY_STORAGE = 'lifeos_gemini_api_key';
-  const MODEL = 'gemini-2.5-flash';
+  const MODEL_CACHE_KEY = 'lifeos_gemini_working_model';
+  const DEFAULT_MODELS = ['gemini-3.0-flash', 'gemini-3.8-flash', 'gemini-flash-latest'];
 
   const el = {};
   let initialized = false;
@@ -59,6 +60,48 @@
     });
   }
 
+  async function discoverFlashModels(apiKey) {
+    try {
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`
+      );
+      if (!res.ok) return [];
+      const data = await res.json();
+      return (data.models || [])
+        .filter(
+          (m) =>
+            Array.isArray(m.supportedGenerationMethods) &&
+            m.supportedGenerationMethods.includes('generateContent') &&
+            /gemini.*flash/i.test(m.name) &&
+            !/(tts|audio|image|embedding|aqa)/i.test(m.name)
+        )
+        .map((m) => m.name.replace(/^models\//, ''))
+        .sort()
+        .reverse();
+    } catch (_) {
+      return [];
+    }
+  }
+
+  async function callGenerateContent(apiKey, model, parts) {
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ parts }],
+          generationConfig: {
+            temperature: 0.1,
+            responseMimeType: 'application/json',
+          },
+        }),
+      }
+    );
+    const json = await res.json();
+    return { ok: res.ok, status: res.status, json };
+  }
+
   async function parseScreenshotsWithGemini(files) {
     const apiKey = getApiKey();
     if (!apiKey) {
@@ -105,27 +148,43 @@ Pravidla:
 
     parts.push({ text: prompt });
 
-    const res = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent?key=${encodeURIComponent(apiKey)}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [{ parts }],
-          generationConfig: {
-            temperature: 0.1,
-            responseMimeType: 'application/json',
-          },
-        }),
-      }
-    );
+    const cached = localStorage.getItem(MODEL_CACHE_KEY);
+    const candidates = [...new Set([cached, ...DEFAULT_MODELS].filter(Boolean))];
+    let lastError = 'Nepodařilo se najít dostupný Gemini model.';
+    let responseJson = null;
 
-    const json = await res.json();
-    if (!res.ok) {
-      throw new Error(json?.error?.message || `Chyba API (${res.status})`);
+    const tryModels = async (list) => {
+      for (const model of list) {
+        const res = await callGenerateContent(apiKey, model, parts);
+        if (res.ok) {
+          localStorage.setItem(MODEL_CACHE_KEY, model);
+          return res.json;
+        }
+        const msg = res.json?.error?.message || `Chyba API (${res.status})`;
+        lastError = msg;
+        // Pokud je problém v klíči nebo kvótě, další modely nezkoušíme
+        if (res.status === 401 || res.status === 403 || res.status === 429) {
+          throw new Error(msg);
+        }
+      }
+      return null;
+    };
+
+    responseJson = await tryModels(candidates);
+
+    // Když ani jeden z výchozích modelů neprošel, zeptáme se přímo API na aktuální seznam modelů
+    if (!responseJson) {
+      const discovered = (await discoverFlashModels(apiKey)).filter((m) => !candidates.includes(m));
+      if (discovered.length) {
+        responseJson = await tryModels(discovered);
+      }
     }
 
-    const rawText = json?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+    if (!responseJson) {
+      throw new Error(lastError);
+    }
+
+    const rawText = responseJson?.candidates?.[0]?.content?.parts?.[0]?.text || '';
     const cleaned = rawText.replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
     const parsed = JSON.parse(cleaned);
 
@@ -159,7 +218,6 @@ Pravidla:
 
     if (!container || !addBtn) return;
 
-    // Vyčistí stávající prázdné řádky a nakliká přesný počet nových
     container.innerHTML = '';
     parsed.sets.forEach(() => addBtn.click());
 
@@ -227,6 +285,7 @@ Pravidla:
 
     el.keySave?.addEventListener('click', () => {
       const val = (el.keyInput?.value || '').trim();
+      localStorage.removeItem(MODEL_CACHE_KEY);
       if (!val) {
         localStorage.removeItem(API_KEY_STORAGE);
         window.appShowToast?.('API klíč odstraněn.');
@@ -242,7 +301,6 @@ Pravidla:
       handleFiles(e.target.files);
     });
 
-    // Na PC funguje i vložení screenshotu přes Ctrl+V v záložce Tréninky
     document.addEventListener('paste', (e) => {
       const woPanel = document.getElementById('module-workouts');
       if (!woPanel || woPanel.classList.contains('hidden')) return;
