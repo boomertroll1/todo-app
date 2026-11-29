@@ -20,6 +20,7 @@
   <script src="./gym.js" defer></script>
   <script src="./body_analytics.js" defer></script>
   <script src="./workouts.js" defer></script>
+  <script src="./workout_ocr.js" defer></script>
   <script src="./restday.js" defer></script>
   <script src="./calendar.js" defer></script>
   <script src="./focus.js" defer></script>
@@ -631,6 +632,28 @@
           <span id="rest-day-status" class="muted">Načítám stav…</span>
         </div>
         <button type="button" id="rest-day-btn" class="btn btn-ghost">Nastavit Rest day</button>
+      </section>
+
+      <!-- AI Import tréninku ze screenshotu -->
+      <section id="wo-ocr-card" class="card stack-sm ocr-card">
+        <div class="card-header-row">
+          <div>
+            <h2>📸 Načíst trénink ze screenshotu</h2>
+            <span class="muted">Vyber 1–4 screenshoty z gym appky (nebo vlož přes Ctrl+V) — AI samo vyplní série dole</span>
+          </div>
+          <div class="header-actions">
+            <input id="wo-ocr-file" type="file" accept="image/*" multiple class="hidden">
+            <label for="wo-ocr-file" class="btn btn-primary" style="cursor:pointer;">📸 Vybrat screenshot</label>
+            <button type="button" id="wo-ocr-key-toggle" class="btn btn-ghost" title="Nastavit Gemini API klíč">🔑 Klíč</button>
+          </div>
+        </div>
+
+        <div id="wo-ocr-key-box" class="ocr-key-row hidden">
+          <input id="wo-ocr-key-input" type="password" placeholder="Vlož Gemini API klíč z aistudio.google.com (uloží se jen v tomto zařízení)">
+          <button type="button" id="wo-ocr-key-save" class="btn btn-ghost">Uložit klíč</button>
+        </div>
+
+        <div id="wo-ocr-status" class="ocr-status muted mono hidden"></div>
       </section>
 
       <form id="workout-form" class="card stack-sm">

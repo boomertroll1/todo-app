@@ -3132,3 +3132,33 @@ input[type="time"]:focus {
     grid-template-columns: 1fr;
   }
 }
+/* === IMPORT TRÉNINKU ZE SCREENSHOTU === */
+.ocr-card {
+  border-color: rgba(0, 240, 255, 0.35);
+  background: linear-gradient(135deg, rgba(0, 240, 255, 0.06), rgba(15, 22, 36, 0.92));
+}
+
+.ocr-key-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.ocr-key-row input {
+  flex: 1;
+}
+
+.ocr-status {
+  font-size: 0.84rem;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(0, 240, 255, 0.08);
+  border: 1px solid rgba(0, 240, 255, 0.25);
+  color: #a5f3fc;
+}
+
+.ocr-status.ocr-error {
+  background: rgba(255, 71, 87, 0.12);
+  border-color: rgba(255, 71, 87, 0.45);
+  color: #fda4af;
+}
