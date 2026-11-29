@@ -527,7 +527,57 @@ window.WorkoutsModule = (() => {
         window.appShowError(`Trénink uložen, ale série selhaly: ${setsErr.message}`);
         return;
       }
+      const focusMins = el.duration.value ? Math.max(1, Math.round(Number(el.duration.value))) : 60;
+      const syncTag = `Gym · workout:${wo.id}`;
 
+      try {
+        let { data: gymSkill } = await db
+          .from('focus_skills')
+          .select('id')
+          .eq('user_id', user.id)
+          .ilike('name', 'gym')
+          .limit(1)
+          .maybeSingle();
+
+        if (!gymSkill?.id) {
+          const { data: createdSkill } = await db
+            .from('focus_skills')
+            .insert([
+              {
+                user_id: user.id,
+                name: 'Gym',
+                icon: '',
+                color: '#00f0ff',
+                daily_goal_min: 60,
+                due_date: null,
+                is_completed: false,
+                milestones: [],
+              },
+            ])
+            .select('id')
+            .single();
+          gymSkill = createdSkill;
+        }
+
+        if (gymSkill?.id) {
+          await db.from('focus_sessions').insert([
+            {
+              user_id: user.id,
+              skill_id: gymSkill.id,
+              session_date: el.date.value,
+              minutes: focusMins,
+              notes: syncTag,
+            },
+          ]);
+        }
+      } catch (_) {}
+
+      window.appShowToast(`Trénink uložen (${parsedSets.length} sérií) + zapsáno do Gym.`);
+      resetForm();
+      await loadAll();
+      window.FocusModule?.refresh();
+      window.ProgressModule?.refresh();
+      window.CalendarModule?.refresh();
       window.appShowToast(`Trénink uložen (${parsedSets.length} sérií).`);
       resetForm();
       await loadAll();
@@ -541,6 +591,10 @@ window.WorkoutsModule = (() => {
       if (!confirm('Smazat celý trénink včetně všech sérií?')) return;
 
       const { error } = await db.from('workouts').delete().eq('id', delBtn.dataset.delWo);
+      await db.from('focus_sessions').delete().eq('notes', `Gym · workout:${delBtn.dataset.delWo}`);
+      window.FocusModule?.refresh();
+      window.ProgressModule?.refresh();
+      window.CalendarModule?.refresh();
       if (error) {
         window.appShowError(`Chyba mazání tréninku: ${error.message}`);
         return;
