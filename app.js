@@ -876,7 +876,6 @@ document.addEventListener('visibilitychange', () => {
 function onSignedIn(user) {
   state.user = user;
   showView('app');
-  switchModule(state.activeModule);
   fetchTodos();
   window.RemindersModule?.init(db, user);
   window.CleanModule?.init(db, user);
@@ -889,6 +888,7 @@ function onSignedIn(user) {
   window.WorkoutsModule?.init(db, user);
   window.RestDayModule?.init(db, user);
   window.ProgressModule?.init(db, user);
+  switchModule(state.activeModule);
 }
 
 db.auth.onAuthStateChange((_event, session) => {
