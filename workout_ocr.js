@@ -1,10 +1,11 @@
 (() => {
   const API_KEY_STORAGE = 'lifeos_gemini_api_key';
   const MODEL_CACHE_KEY = 'lifeos_gemini_working_model';
-  const DEFAULT_MODELS = ['gemini-3.0-flash', 'gemini-3.8-flash', 'gemini-flash-latest'];
+  const REQUEST_TIMEOUT_MS = 35000;
 
   const el = {};
   let initialized = false;
+  let isBusy = false;
 
   function cacheElements() {
     el.card = document.getElementById('wo-ocr-card');
@@ -14,7 +15,6 @@
     el.keySave = document.getElementById('wo-ocr-key-save');
     el.fileInput = document.getElementById('wo-ocr-file');
     el.status = document.getElementById('wo-ocr-status');
-    el.preview = document.getElementById('wo-ocr-preview');
   }
 
   function getApiKey() {
@@ -28,13 +28,28 @@
     el.status.classList.toggle('hidden', !text);
   }
 
-  function compressToBase64Jpeg(file, maxSide = 1600, quality = 0.85) {
+  async function fetchWithTimeout(url, options = {}, timeoutMs = REQUEST_TIMEOUT_MS) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      return await fetch(url, { ...options, signal: controller.signal });
+    } catch (err) {
+      if (err.name === 'AbortError') {
+        throw new Error(`Vypršel časový limit (${Math.round(timeoutMs / 1000)} s). Zkus menší počet fotek nebo lepší signál.`);
+      }
+      throw err;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  function compressToBase64Jpeg(file, maxSide = 1100, quality = 0.72) {
     return new Promise((resolve, reject) => {
       const reader = new FileReader();
       reader.onerror = () => reject(new Error('Nepodařilo se načíst obrázek.'));
       reader.onload = () => {
         const img = new Image();
-        img.onerror = () => reject(new Error('Neplatný obrázek.'));
+        img.onerror = () => reject(new Error('Nepodporovaný formát obrázku.'));
         img.onload = () => {
           let { width, height } = img;
           if (width > maxSide || height > maxSide) {
@@ -61,30 +76,44 @@
   }
 
   async function discoverFlashModels(apiKey) {
-    try {
-      const res = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`
-      );
-      if (!res.ok) return [];
-      const data = await res.json();
-      return (data.models || [])
-        .filter(
-          (m) =>
-            Array.isArray(m.supportedGenerationMethods) &&
-            m.supportedGenerationMethods.includes('generateContent') &&
-            /gemini.*flash/i.test(m.name) &&
-            !/(tts|audio|image|embedding|aqa)/i.test(m.name)
-        )
-        .map((m) => m.name.replace(/^models\//, ''))
-        .sort()
-        .reverse();
-    } catch (_) {
-      return [];
+    const res = await fetchWithTimeout(
+      `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`,
+      {},
+      10000
+    );
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data?.error?.message || `Chyba načtení modelů (${res.status})`);
     }
+
+    const models = (data.models || [])
+      .filter(
+        (m) =>
+          Array.isArray(m.supportedGenerationMethods) &&
+          m.supportedGenerationMethods.includes('generateContent') &&
+          /gemini.*flash/i.test(m.name) &&
+          !/(tts|audio|image|embedding|aqa|robotics|computer-use)/i.test(m.name)
+      )
+      .map((m) => m.name.replace(/^models\//, ''));
+
+    // Upřednostní nejnovější stabilní Flash (a až potom preview / lite)
+    models.sort((a, b) => {
+      const score = (name) => {
+        let s = 0;
+        if (/lite/i.test(name)) s -= 10;
+        if (/preview|exp/i.test(name)) s -= 5;
+        const ver = name.match(/gemini-(\d+(?:\.\d+)?)/i);
+        if (ver) s += parseFloat(ver[1]) * 100;
+        return s;
+      };
+      return score(b) - score(a);
+    });
+
+    return models;
   }
 
   async function callGenerateContent(apiKey, model, parts) {
-    const res = await fetch(
+    const res = await fetchWithTimeout(
       `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
       {
         method: 'POST',
@@ -96,7 +125,8 @@
             responseMimeType: 'application/json',
           },
         }),
-      }
+      },
+      REQUEST_TIMEOUT_MS
     );
     const json = await res.json();
     return { ok: res.ok, status: res.status, json };
@@ -112,8 +142,9 @@
     const imageList = Array.from(files).slice(0, 4);
     const parts = [];
 
-    for (const file of imageList) {
-      const b64 = await compressToBase64Jpeg(file);
+    for (let i = 0; i < imageList.length; i++) {
+      setStatus(`Zmenšuji fotku ${i + 1}/${imageList.length}…`);
+      const b64 = await compressToBase64Jpeg(imageList[i]);
       parts.push({
         inline_data: {
           mime_type: 'image/jpeg',
@@ -149,20 +180,32 @@ Pravidla:
     parts.push({ text: prompt });
 
     const cached = localStorage.getItem(MODEL_CACHE_KEY);
-    const candidates = [...new Set([cached, ...DEFAULT_MODELS].filter(Boolean))];
-    let lastError = 'Nepodařilo se najít dostupný Gemini model.';
-    let responseJson = null;
+    let candidates = [];
 
-    const tryModels = async (list) => {
-      for (const model of list) {
+    if (cached) {
+      candidates = [cached];
+    } else {
+      setStatus('Hledám dostupný Gemini model…');
+      candidates = await discoverFlashModels(apiKey);
+    }
+
+    if (!candidates.length) {
+      throw new Error('Pro tento API klíč nebyl nalezen žádný dostupný Flash model.');
+    }
+
+    let responseJson = null;
+    let lastError = 'Nepodařilo se zpracovat screenshot.';
+
+    const tryList = async (list) => {
+      for (const model of list.slice(0, 3)) {
+        setStatus(`Čtu ${imageList.length} ${imageList.length === 1 ? 'fotku' : 'fotky'} přes ${model}…`);
         const res = await callGenerateContent(apiKey, model, parts);
         if (res.ok) {
           localStorage.setItem(MODEL_CACHE_KEY, model);
           return res.json;
         }
         const msg = res.json?.error?.message || `Chyba API (${res.status})`;
-        lastError = msg;
-        // Pokud je problém v klíči nebo kvótě, další modely nezkoušíme
+        lastError = `${model}: ${msg}`;
         if (res.status === 401 || res.status === 403 || res.status === 429) {
           throw new Error(msg);
         }
@@ -170,13 +213,15 @@ Pravidla:
       return null;
     };
 
-    responseJson = await tryModels(candidates);
+    responseJson = await tryList(candidates);
 
-    // Když ani jeden z výchozích modelů neprošel, zeptáme se přímo API na aktuální seznam modelů
-    if (!responseJson) {
-      const discovered = (await discoverFlashModels(apiKey)).filter((m) => !candidates.includes(m));
-      if (discovered.length) {
-        responseJson = await tryModels(discovered);
+    // Kdyby uložený model z cache přestal fungovat, vyhledáme čerstvý seznam
+    if (!responseJson && cached) {
+      localStorage.removeItem(MODEL_CACHE_KEY);
+      setStatus('Hledám náhradní Gemini model…');
+      const fresh = (await discoverFlashModels(apiKey)).filter((m) => m !== cached);
+      if (fresh.length) {
+        responseJson = await tryList(fresh);
       }
     }
 
@@ -246,12 +291,11 @@ Pravidla:
   }
 
   async function handleFiles(files) {
+    if (isBusy) return;
     const imgs = Array.from(files || []).filter((f) => f.type.startsWith('image/'));
     if (!imgs.length) return;
 
-    setStatus(`Čtu ${imgs.length} ${imgs.length === 1 ? 'screenshot' : 'screenshoty'} přes AI…`);
-    if (el.preview) el.preview.innerHTML = '';
-
+    isBusy = true;
     try {
       const parsed = await parseScreenshotsWithGemini(imgs);
       fillWorkoutForm(parsed);
@@ -265,6 +309,7 @@ Pravidla:
       setStatus(`Chyba: ${err.message}`, true);
       window.appShowError?.(`Import screenshotu: ${err.message}`);
     } finally {
+      isBusy = false;
       if (el.fileInput) el.fileInput.value = '';
     }
   }
