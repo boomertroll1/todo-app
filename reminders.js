@@ -3,6 +3,7 @@ window.RemindersModule = (() => {
   let user = null;
   let reminders = [];
   let logs = [];
+  let dayOffset = 0; // 0 = dnes, -1 = včera
   let initializedListeners = false;
 
   const FREQ_LABEL = {
@@ -20,6 +21,32 @@ window.RemindersModule = (() => {
     el.form = document.getElementById('reminders-add-form');
     el.titleInput = document.getElementById('reminder-title-input');
     el.freqInput = document.getElementById('reminder-freq-input');
+    ensureDayToggle();
+  }
+
+  function ensureDayToggle() {
+    if (document.getElementById('reminders-day-toggle')) {
+      el.dayToggle = document.getElementById('reminders-day-toggle');
+      return;
+    }
+    if (!el.progressText || !el.progressText.parentElement) return;
+
+    const wrap = document.createElement('div');
+    wrap.style.cssText = 'display:flex;align-items:center;gap:10px;flex-wrap:wrap;justify-content:flex-end;';
+
+    const toggle = document.createElement('div');
+    toggle.id = 'reminders-day-toggle';
+    toggle.className = 'filter-group';
+    toggle.setAttribute('role', 'tablist');
+    toggle.innerHTML = `
+      <button type="button" class="chip active" data-rem-offset="0">Dnes</button>
+      <button type="button" class="chip" data-rem-offset="-1">Včera</button>
+    `;
+
+    el.progressText.parentElement.insertBefore(wrap, el.progressText);
+    wrap.appendChild(toggle);
+    wrap.appendChild(el.progressText);
+    el.dayToggle = toggle;
   }
 
   function escapeHtml(text) {
@@ -36,8 +63,14 @@ window.RemindersModule = (() => {
     return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
   }
 
-  function todayStr() {
-    return toDateStr(new Date());
+  function shortDate(dateStr) {
+    return dateStr.slice(5).split('-').reverse().join('.');
+  }
+
+  function getTargetDateObj() {
+    const d = new Date();
+    if (dayOffset !== 0) d.setDate(d.getDate() + dayOffset);
+    return d;
   }
 
   function appliesToDate(frequency, dateObj) {
@@ -99,8 +132,15 @@ window.RemindersModule = (() => {
   function render() {
     if (!el.list) return;
 
-    const now = new Date();
-    const today = toDateStr(now);
+    const targetDateObj = getTargetDateObj();
+    const targetDate = toDateStr(targetDateObj);
+    const isYesterday = dayOffset === -1;
+
+    if (el.dayToggle) {
+      el.dayToggle.querySelectorAll('[data-rem-offset]').forEach((btn) => {
+        btn.classList.toggle('active', Number(btn.dataset.remOffset) === dayOffset);
+      });
+    }
 
     const logsByReminder = {};
     logs.forEach((l) => {
@@ -108,23 +148,28 @@ window.RemindersModule = (() => {
       logsByReminder[l.reminder_id].add(l.log_date);
     });
 
-    const todaysReminders = reminders.filter((r) => appliesToDate(r.frequency, now));
-    const doneToday = todaysReminders.filter((r) => logsByReminder[r.id]?.has(today)).length;
-    const totalToday = todaysReminders.length;
-    const pct = totalToday ? Math.round((doneToday / totalToday) * 100) : 0;
+    const dayReminders = reminders.filter((r) => appliesToDate(r.frequency, targetDateObj));
+    const doneCount = dayReminders.filter((r) => logsByReminder[r.id]?.has(targetDate)).length;
+    const totalCount = dayReminders.length;
+    const pct = totalCount ? Math.round((doneCount / totalCount) * 100) : 0;
 
-    if (el.progressText) el.progressText.textContent = `${doneToday} / ${totalToday} dnes`;
+    if (el.progressText) {
+      el.progressText.textContent = isYesterday
+        ? `${doneCount} / ${totalCount} včera (${shortDate(targetDate)})`
+        : `${doneCount} / ${totalCount} dnes`;
+    }
     if (el.progressFill) el.progressFill.style.width = `${pct}%`;
 
-    if (!todaysReminders.length) {
-      el.list.innerHTML =
-        '<p class="muted" style="font-size:0.84rem; text-align:center; padding:6px 0;">Zatím žádné každodenní připomínky. Přidej si třeba „Vzít kreatin (10 g)“ nebo „10 000 kroků“ — zítra se objeví samy znovu.</p>';
+    if (!dayReminders.length) {
+      el.list.innerHTML = isYesterday
+        ? '<p class="muted" style="font-size:0.84rem; text-align:center; padding:6px 0;">Pro včerejší den nebyly žádné aktivní připomínky.</p>'
+        : '<p class="muted" style="font-size:0.84rem; text-align:center; padding:6px 0;">Zatím žádné každodenní připomínky. Přidej si třeba „Vzít kreatin (10 g)“ nebo „10 000 kroků“ — zítra se objeví samy znovu.</p>';
       return;
     }
 
-    const sorted = [...todaysReminders].sort((a, b) => {
-      const aDone = logsByReminder[a.id]?.has(today) ? 1 : 0;
-      const bDone = logsByReminder[b.id]?.has(today) ? 1 : 0;
+    const sorted = [...dayReminders].sort((a, b) => {
+      const aDone = logsByReminder[a.id]?.has(targetDate) ? 1 : 0;
+      const bDone = logsByReminder[b.id]?.has(targetDate) ? 1 : 0;
       if (aDone !== bDone) return aDone - bDone;
       return a.created_at.localeCompare(b.created_at);
     });
@@ -132,7 +177,7 @@ window.RemindersModule = (() => {
     el.list.innerHTML = sorted
       .map((r) => {
         const logSet = logsByReminder[r.id] || new Set();
-        const isDone = logSet.has(today);
+        const isDone = logSet.has(targetDate);
         const streak = computeStreak(r, logSet);
         const freqBadge =
           r.frequency !== 'daily'
@@ -145,7 +190,7 @@ window.RemindersModule = (() => {
 
         return `
           <div class="reminder-row ${isDone ? 'done' : ''}" data-rem-id="${r.id}">
-            <input type="checkbox" class="todo-checkbox rem-check" ${isDone ? 'checked' : ''} aria-label="Splněno dnes">
+            <input type="checkbox" class="todo-checkbox rem-check" ${isDone ? 'checked' : ''} aria-label="${isYesterday ? 'Splněno včera' : 'Splněno dnes'}">
             <div class="reminder-row-main">
               <span class="reminder-row-title">${escapeHtml(r.title)}</span>
               ${freqBadge}
@@ -163,6 +208,17 @@ window.RemindersModule = (() => {
   function bindEvents() {
     if (initializedListeners) return;
     initializedListeners = true;
+
+    if (el.dayToggle) {
+      el.dayToggle.addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-rem-offset]');
+        if (!btn) return;
+        const nextOffset = Number(btn.dataset.remOffset);
+        if (nextOffset === dayOffset) return;
+        dayOffset = nextOffset;
+        render();
+      });
+    }
 
     if (el.form) {
       el.form.addEventListener('submit', async (e) => {
@@ -216,12 +272,12 @@ window.RemindersModule = (() => {
           const row = e.target.closest('.reminder-row');
           const id = row.dataset.remId;
           const checked = e.target.checked;
-          const today = todayStr();
+          const targetDate = toDateStr(getTargetDateObj());
 
           if (checked) {
             const { error } = await db
               .from('daily_reminder_logs')
-              .upsert([{ user_id: user.id, reminder_id: id, log_date: today }], {
+              .upsert([{ user_id: user.id, reminder_id: id, log_date: targetDate }], {
                 onConflict: 'reminder_id,log_date',
               });
 
@@ -230,12 +286,15 @@ window.RemindersModule = (() => {
               e.target.checked = false;
               return;
             }
+            if (dayOffset === -1) {
+              window.appShowToast(`Doplněno za včerejšek (${shortDate(targetDate)}).`);
+            }
           } else {
             const { error } = await db
               .from('daily_reminder_logs')
               .delete()
               .eq('reminder_id', id)
-              .eq('log_date', today);
+              .eq('log_date', targetDate);
 
             if (error) {
               window.appShowError(`Chyba zrušení: ${error.message}`);
@@ -256,6 +315,7 @@ window.RemindersModule = (() => {
     init(supabaseClient, currentUser) {
       db = supabaseClient;
       user = currentUser;
+      dayOffset = 0;
       cacheElements();
       bindEvents();
       loadAll();
@@ -267,6 +327,7 @@ window.RemindersModule = (() => {
       user = null;
       reminders = [];
       logs = [];
+      dayOffset = 0;
     },
   };
 })();
