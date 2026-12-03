@@ -30,6 +30,8 @@
   <script src="./clean.js" defer></script>
   <script src="./achievements.js" defer></script>
   <script src="./progress.js" defer></script>
+  <script src="./chess_training.js" defer></script>
+  <script src="./chess_analytics.js" defer></script>
   <script src="./app.js" defer></script>
   <script src="./drafts.js" defer></script>
 </head>
@@ -123,11 +125,14 @@
     <!-- MODUL 1: ÚKOLY, FOKUS, ROZVRH, DOUČOVÁNÍ & DNY BEZ... -->
     <section id="module-todos" class="module-panel">
       <div class="ranks-subtabs" role="tablist">
+        
         <button type="button" class="chip todos-subtab active" data-todos-tab="main">Úkoly</button>
         <button type="button" class="chip todos-subtab" data-todos-tab="focus">Fokus & Dlouhodobé</button>
         <button type="button" class="chip todos-subtab" data-todos-tab="schedule">Rozvrh</button>
         <button type="button" class="chip todos-subtab" data-todos-tab="tutoring">Doučování</button>
         <button type="button" class="chip todos-subtab" data-todos-tab="clean">Dny bez…</button>
+        <button type="button" class="chip todos-subtab" data-todos-tab="chess-train">Šachy · Trénink</button>
+        <button type="button" class="chip todos-subtab" data-todos-tab="chess-stats">Šachy · Analytika</button>
       </div>
 
       <!-- Podpanel A: Každodenní připomínky + Jednorázové úkoly -->
@@ -456,6 +461,169 @@
         </form>
 
         <div id="clean-trackers-list" class="stack"></div>
+      </div>
+      <!-- Podpanel F: Šachy · Trénink -->
+      <div id="todos-panel-chess-train" class="stack hidden">
+        <section id="chess-stoploss-bar" class="card chess-stoploss-bar">
+          <div>
+            <strong>Stop-Loss pojistka (Rapid)</strong>
+            <div id="chess-stoploss-text" class="muted">Načítám dnešní partie…</div>
+          </div>
+          <span id="chess-stoploss-badge" class="badge badge-low mono">0 / 2 prohry v řadě</span>
+        </section>
+
+        <section class="card stack-sm">
+          <div class="card-header-row">
+            <div>
+              <h2 id="chess-today-title">Dnešní tréninkový blok</h2>
+              <span id="chess-today-goal" class="muted"></span>
+            </div>
+            <div class="filter-group" id="chess-day-selector"></div>
+          </div>
+
+          <div class="subtask-progress-track">
+            <div id="chess-today-progress-fill" class="subtask-progress-fill" style="width: 0%;"></div>
+          </div>
+
+          <div id="chess-today-checklist" class="stack-sm"></div>
+        </section>
+
+        <section class="card timer-card stack-sm">
+          <div class="card-header-row">
+            <h2>Šachový Focus Časovač</h2>
+            <div class="filter-group">
+              <button type="button" class="chip chess-timer-preset" data-cmin="15">15m Taktika</button>
+              <button type="button" class="chip chess-timer-preset active" data-cmin="45">45m Blok</button>
+              <button type="button" class="chip chess-timer-preset" data-cmin="60">60m Hluboký</button>
+            </div>
+          </div>
+          <div id="chess-timer-display" class="timer-display mono">45:00</div>
+          <div class="timer-actions">
+            <button type="button" id="chess-timer-start" class="btn btn-primary">▶ Start</button>
+            <button type="button" id="chess-timer-reset" class="btn btn-danger-ghost">↺ Reset</button>
+          </div>
+        </section>
+
+        <details class="card">
+          <summary class="ms-summary">
+            <span>Tahák: Repertoár & Plán koncovek (cesta k 2000 Elo)</span>
+            <span class="muted">Rozbalit</span>
+          </summary>
+          <div class="stack-sm" style="margin-top: 12px;">
+            <div class="cal-detail-block">
+              <h4>Repertoár zahájení</h4>
+              <ul>
+                <li><strong>Bílý:</strong> Dámský gambit (<code>1. d4</code>, <code>2. c4</code>) — kontrola středu, útok menšiny nebo průlom <code>e4</code>.</li>
+                <li><strong>Černý vs 1. e4:</strong> Caro-Kann (<code>1... c6</code>) — vyvést bělopolného střelce před <code>e6</code>, proti <code>3. e5</code> úder <code>c5</code>.</li>
+                <li><strong>Černý vs 1. d4:</strong> Odmítnutý dámský gambit (<code>1... d5</code>, <code>2... e6</code>) — rychlá rošáda a uvolnění tahem <code>c5</code>.</li>
+              </ul>
+            </div>
+            <div class="cal-detail-block">
+              <h4>Koncovky (1. měsíc · každé úterý)</h4>
+              <ul>
+                <li><strong>Týden 1:</strong> Pěšcové koncovky (opozice, klíčová pole, triangulace).</li>
+                <li><strong>Týden 2:</strong> Základní věžovky (Philidor, Lucena, odříznutí krále).</li>
+                <li><strong>Týden 3:</strong> Aktivita věže a věžovky s více pěšci (věž za volným pěšcem).</li>
+                <li><strong>Týden 4:</strong> Koncovky lehkých figur (dobrý vs. špatný střelec, dominantní jezdec).</li>
+              </ul>
+            </div>
+          </div>
+        </details>
+      </div>
+
+      <!-- Podpanel G: Šachy · Analytika -->
+      <div id="todos-panel-chess-stats" class="stack hidden">
+        <div id="chess-kpi-grid" class="kpi-grid"></div>
+
+        <form id="chess-log-form" class="card stack-sm">
+          <div class="card-header-row">
+            <div>
+              <h2>Zapsat partii & Audit chyb</h2>
+              <span class="muted">Vlož screenshot z Game Review nebo zlomové pozice přes <span class="mono">Ctrl+V</span></span>
+            </div>
+            <button type="button" id="chess-ocr-btn" class="btn btn-ghost hidden">🤖 Vyčíst Game Review</button>
+          </div>
+
+          <div class="form-grid">
+            <label class="field">
+              <span>Datum</span>
+              <input id="chess-log-date" type="date" required>
+            </label>
+            <label class="field">
+              <span>Výsledek</span>
+              <select id="chess-log-result" required>
+                <option value="W">Výhra (W)</option>
+                <option value="D">Remíza (D)</option>
+                <option value="L">Prohra (L)</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Nové Elo</span>
+              <input id="chess-log-elo" type="number" step="1" min="400" max="3500" placeholder="1785">
+            </label>
+            <label class="field">
+              <span>Hlavní příčina chyby</span>
+              <select id="chess-log-error">
+                <option value="zadna">Bez zásadní hrubky</option>
+                <option value="taktika">Taktické přehlédnutí</option>
+                <option value="plan">Špatný plán (střední hra)</option>
+                <option value="koncovka">Koncovka</option>
+                <option value="casovka">Časovka / Zbrklost</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Zahájení</span>
+              <input id="chess-log-opening" type="text" maxlength="80" placeholder="Caro-Kann / Dámský gambit...">
+            </label>
+            <label class="field">
+              <span>Přesnost % (volitelné)</span>
+              <input id="chess-log-acc" type="number" step="0.1" min="0" max="100" placeholder="84.5">
+            </label>
+            <label class="field field-wide" style="grid-column: span 2;">
+              <span>Poznámka (co příště jinak)</span>
+              <input id="chess-log-note" type="text" maxlength="200" placeholder="Přehlédl jsem mezitah Sb4+...">
+            </label>
+          </div>
+
+          <div class="attachment-builder">
+            <div class="attachment-bar">
+              <input id="chess-photo-input" type="file" accept="image/*" class="hidden">
+              <label for="chess-photo-input" class="att-upload-label">📸 Přidat screenshot pozice / Game Review</label>
+              <span class="att-hint">Nebo stiskni <span class="mono">Ctrl+V</span> kdekoliv v této kartě</span>
+            </div>
+            <div id="chess-photo-preview" class="attachment-preview-row"></div>
+          </div>
+
+          <div class="form-footer">
+            <span id="chess-ocr-status" class="muted mono"></span>
+            <button type="submit" class="btn btn-primary">+ Uložit partii</button>
+          </div>
+        </form>
+
+        <section class="charts-grid prog-charts-grid">
+          <div class="card chart-card">
+            <h3>Vývoj Elo (Cíl: 2000)</h3>
+            <div class="chart-wrap"><canvas id="chess-elo-chart"></canvas></div>
+          </div>
+          <div class="card chart-card">
+            <h3>Audit slabin (posledních 20 chyb)</h3>
+            <div class="chart-wrap"><canvas id="chess-errors-chart"></canvas></div>
+          </div>
+        </section>
+
+        <section class="card stack-sm">
+          <div class="card-header-row">
+            <h2>Historie partií & Galerie hrubek</h2>
+            <div class="filter-group">
+              <button type="button" class="chip chess-err-filter active" data-cerr="all">Vše</button>
+              <button type="button" class="chip chess-err-filter" data-cerr="taktika">Taktika</button>
+              <button type="button" class="chip chess-err-filter" data-cerr="plan">Plán</button>
+              <button type="button" class="chip chess-err-filter" data-cerr="koncovka">Koncovka</button>
+              <button type="button" class="chip chess-err-filter" data-cerr="casovka">Časovka</button>
+            </div>
+          </div>
+          <div id="chess-logs-list" class="history-list"></div>
+        </section>
       </div>
     </section>
 

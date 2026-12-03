@@ -48,6 +48,8 @@ const el = {
   todosPanelSchedule: document.getElementById('todos-panel-schedule'),
   todosPanelTutoring: document.getElementById('todos-panel-tutoring'),
   todosPanelClean: document.getElementById('todos-panel-clean'),
+  todosPanelChessTrain: document.getElementById('todos-panel-chess-train'),
+  todosPanelChessStats: document.getElementById('todos-panel-chess-stats'),
 
   ranksSubtabs: document.querySelectorAll('.ranks-subtab'),
   ranksPanelCatalog: document.getElementById('ranks-panel-catalog'),
@@ -226,7 +228,11 @@ function switchTodosSubtab(tabName) {
   if (el.todosPanelSchedule) el.todosPanelSchedule.classList.toggle('hidden', tabName !== 'schedule');
   if (el.todosPanelTutoring) el.todosPanelTutoring.classList.toggle('hidden', tabName !== 'tutoring');
   if (el.todosPanelClean) el.todosPanelClean.classList.toggle('hidden', tabName !== 'clean');
+  if (el.todosPanelChessTrain) el.todosPanelChessTrain.classList.toggle('hidden', tabName !== 'chess-train');
+  if (el.todosPanelChessStats) el.todosPanelChessStats.classList.toggle('hidden', tabName !== 'chess-stats');
 
+  if (tabName === 'chess-train') window.ChessTrainingModule?.onShow();
+  if (tabName === 'chess-stats') window.ChessAnalyticsModule?.onShow();
   if (tabName === 'main') window.RemindersModule?.refresh();
   if (tabName === 'focus') window.FocusModule?.onShow();
   if (tabName === 'schedule') window.ScheduleModule?.refresh();
@@ -653,6 +659,8 @@ el.refreshBtn.addEventListener('click', () => {
   window.WorkoutsModule?.refresh();
   window.RestDayModule?.refresh();
   window.ProgressModule?.refresh();
+  window.ChessTrainingModule?.refresh();
+  window.ChessAnalyticsModule?.refresh();
   showToast('Systém synchronizován.');
 });
 
@@ -870,6 +878,8 @@ document.addEventListener('visibilitychange', () => {
     window.WorkoutsModule?.refresh();
     window.RestDayModule?.refresh();
     window.ProgressModule?.refresh();
+    window.ChessTrainingModule?.refresh();
+    window.ChessAnalyticsModule?.refresh();
   }
 });
 
@@ -888,6 +898,8 @@ function onSignedIn(user) {
   window.WorkoutsModule?.init(db, user);
   window.RestDayModule?.init(db, user);
   window.ProgressModule?.init(db, user);
+  window.ChessTrainingModule?.init(db, user);
+  window.ChessAnalyticsModule?.init(db, user);
   switchModule(state.activeModule);
 }
 
@@ -908,6 +920,8 @@ db.auth.onAuthStateChange((_event, session) => {
     window.WorkoutsModule?.reset();
     window.RestDayModule?.reset();
     window.ProgressModule?.reset();
+    window.ChessTrainingModule?.reset();
+    window.ChessAnalyticsModule?.reset();
     showView('auth');
   }
 });
