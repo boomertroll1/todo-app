@@ -1,9 +1,54 @@
 (() => {
   const CONST_STORAGE_KEY = 'lifeos_calc_last_const';
   const el = {};
+  let lastResultValue = null;
+  let initialized = false;
+
+  function ensurePanelInDom() {
+    const todosModule = document.getElementById('module-todos');
+    if (!todosModule) return null;
+
+    let panel = document.getElementById('todos-panel-calc');
+    if (!panel) {
+      panel = document.createElement('div');
+      panel.id = 'todos-panel-calc';
+      panel.className = 'stack hidden';
+      panel.innerHTML = `
+        <div id="calc-kpi-grid" class="kpi-grid"></div>
+        <section class="card stack-sm">
+          <div class="card-header-row">
+            <div>
+              <h2>Průměr & Násobení konstantou</h2>
+              <span id="calc-parsed-hint" class="muted">Zadej čísla oddělená mezerou, středníkem nebo novým řádkem</span>
+            </div>
+            <div class="header-actions">
+              <button type="button" id="calc-copy-btn" class="btn btn-primary" disabled>Kopírovat výsledek</button>
+              <button type="button" id="calc-clear-btn" class="btn btn-ghost">Vymazat</button>
+            </div>
+          </div>
+
+          <label class="field">
+            <span>Hodnoty (čísla)</span>
+            <textarea id="calc-values-input" rows="5" placeholder="Např.&#10;82,4&#10;82,1&#10;81,9&#10;nebo: 10 20 30 40" style="width:100%; resize:vertical; font-family:var(--font-mono, monospace); padding:10px; border-radius:10px; background:rgba(7,9,15,0.65); color:inherit; border:1px solid rgba(148,163,184,0.25);"></textarea>
+          </label>
+
+          <label class="field">
+            <span>Konstanta (k)</span>
+            <input id="calc-const-input" type="text" inputmode="decimal" value="1" placeholder="Např. 1,25 nebo 300">
+          </label>
+        </section>
+      `;
+      todosModule.appendChild(panel);
+    } else if (panel.parentElement !== todosModule) {
+      // Kdyby byl panel omylem vložený uvnitř jiného (skrytého) podpanelu, přesune ho na správnou úroveň
+      todosModule.appendChild(panel);
+    }
+
+    return panel;
+  }
 
   function cacheElements() {
-    el.panel = document.getElementById('todos-panel-calc');
+    el.panel = ensurePanelInDom();
     el.values = document.getElementById('calc-values-input');
     el.constant = document.getElementById('calc-const-input');
     el.kpiGrid = document.getElementById('calc-kpi-grid');
@@ -14,12 +59,10 @@
 
   function parseNumberList(raw) {
     if (!raw || !raw.trim()) return [];
-    // Rozdělí podle mezer, nových řádků, středníků nebo čárky následované mezerou
     const tokens = raw
       .trim()
       .split(/[\s;]+|,\s+/)
       .flatMap((t) => {
-        // Pokud token obsahuje víc čárek (např. "10,20,30"), rozdělí ho po čárkách
         const commas = (t.match(/,/g) || []).length;
         return commas > 1 ? t.split(',') : [t];
       })
@@ -41,8 +84,6 @@
       maximumFractionDigits: maxDec,
     });
   }
-
-  let lastResultValue = null;
 
   function render() {
     if (!el.kpiGrid) return;
@@ -106,23 +147,29 @@
       const btn = e.target.closest('.todos-subtab');
       if (!btn) return;
       const tab = btn.dataset.todosTab;
-      const allPanels = todosModule.querySelectorAll('[id^="todos-panel-"]');
-      const allBtns = todosModule.querySelectorAll('.todos-subtab');
 
-      if (tab === 'calc') {
-        allBtns.forEach((b) => b.classList.toggle('active', b === btn));
-        allPanels.forEach((p) => p.classList.toggle('hidden', p.id !== 'todos-panel-calc'));
-        render();
-      } else {
-        el.panel?.classList.add('hidden');
-        todosModule.querySelector('[data-todos-tab="calc"]')?.classList.remove('active');
-      }
+      // Spustí se až po handleru v app.js, takže ho nic zpětně neschová
+      setTimeout(() => {
+        const allPanels = todosModule.querySelectorAll(':scope > [id^="todos-panel-"]');
+        const allBtns = todosModule.querySelectorAll('.todos-subtab');
+
+        if (tab === 'calc') {
+          allBtns.forEach((b) => b.classList.toggle('active', b === btn));
+          allPanels.forEach((p) => p.classList.toggle('hidden', p.id !== 'todos-panel-calc'));
+          render();
+        } else {
+          el.panel?.classList.add('hidden');
+          todosModule.querySelector('[data-todos-tab="calc"]')?.classList.remove('active');
+        }
+      }, 0);
     });
   }
 
   function init() {
+    if (initialized) return;
     cacheElements();
     if (!el.panel) return;
+    initialized = true;
 
     const savedConst = localStorage.getItem(CONST_STORAGE_KEY);
     if (el.constant && savedConst != null && savedConst !== '') {
@@ -156,5 +203,9 @@
     render();
   }
 
-  document.addEventListener('DOMContentLoaded', init);
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', init);
+  } else {
+    init();
+  }
 })();
