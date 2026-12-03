@@ -34,6 +34,7 @@
   <script src="./chess_analytics.js" defer></script>
   <script src="./app.js" defer></script>
   <script src="./drafts.js" defer></script>
+  <script src="./calc.js" defer></script>
 </head>
 <body>
   <div id="error-banner" class="error-banner hidden" role="alert"></div>
@@ -133,6 +134,7 @@
         <button type="button" class="chip todos-subtab" data-todos-tab="clean">Dny bez…</button>
         <button type="button" class="chip todos-subtab" data-todos-tab="chess-train">Šachy · Trénink</button>
         <button type="button" class="chip todos-subtab" data-todos-tab="chess-stats">Šachy · Analytika</button>
+        <button type="button" class="chip todos-subtab" data-todos-tab="calc">Kalkulačka</button>
       </div>
 
       <!-- Podpanel A: Každodenní připomínky + Jednorázové úkoly -->
@@ -626,6 +628,34 @@
         </section>
       </div>
     </section>
+
+    <!-- Podpanel F: Kalkulačka (Průměr × Konstanta) -->
+      <div id="todos-panel-calc" class="stack hidden">
+        <div id="calc-kpi-grid" class="kpi-grid"></div>
+
+        <section class="card stack-sm">
+          <div class="card-header-row">
+            <div>
+              <h2>Průměr & Násobení konstantou</h2>
+              <span id="calc-parsed-hint" class="muted">Zadej čísla oddělená mezerou, středníkem nebo novým řádkem</span>
+            </div>
+            <div class="header-actions">
+              <button type="button" id="calc-copy-btn" class="btn btn-primary" disabled>Kopírovat výsledek</button>
+              <button type="button" id="calc-clear-btn" class="btn btn-ghost">Vymazat</button>
+            </div>
+          </div>
+
+          <label class="field">
+            <span>Hodnoty (čísla)</span>
+            <textarea id="calc-values-input" rows="5" placeholder="Např.&#10;82,4&#10;82,1&#10;81,9&#10;nebo: 10 20 30 40" style="width:100%; resize:vertical; font-family:var(--font-mono, monospace); padding:10px; border-radius:10px; background:rgba(7,9,15,0.65); color:inherit; border:1px solid rgba(148,163,184,0.25);"></textarea>
+          </label>
+
+          <label class="field">
+            <span>Konstanta (k)</span>
+            <input id="calc-const-input" type="text" inputmode="decimal" value="1" placeholder="Např. 1,25 nebo 300">
+          </label>
+        </section>
+      </div>
 
     <!-- MODUL 2: KALENDÁŘ -->
     <section id="module-calendar" class="module-panel hidden">
