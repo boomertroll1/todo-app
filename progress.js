@@ -15,6 +15,8 @@ window.ProgressModule = (() => {
     cleanTrackers: [],
     cleanRelapses: [],
     reminderLogs: [],
+    chessSessions: [],
+    chessLogs: [],
   };
   let photoFilter = 'all';
   let achCatFilter = 'all';
@@ -287,6 +289,8 @@ window.ProgressModule = (() => {
       cleanTRes,
       cleanRRes,
       remLogsRes,
+      chessSessRes,
+      chessLogsRes,
     ] = await Promise.all([
       db.from('todos').select('id, is_completed, priority, subtasks, created_at, completed_at'),
       db.from('daily_logs').select('*').order('log_date', { ascending: true }).limit(500),
@@ -301,6 +305,8 @@ window.ProgressModule = (() => {
       db.from('clean_trackers').select('id, start_date'),
       db.from('clean_relapses').select('tracker_id, relapse_date').limit(5000),
       db.from('daily_reminder_logs').select('reminder_id, log_date').limit(5000),
+      db.from('chess_sessions').select('session_date, completed').limit(1000),
+      db.from('chess_logs').select('played_at, result, elo_after').limit(1000),
     ]);
 
     dataCache = {
@@ -317,6 +323,8 @@ window.ProgressModule = (() => {
       cleanTrackers: cleanTRes.data || [],
       cleanRelapses: cleanRRes.data || [],
       reminderLogs: remLogsRes.data || [],
+      chessSessions: chessSessRes.data || [],
+      chessLogs: chessLogsRes.data || [],
     };
 
     renderAll();
@@ -339,6 +347,8 @@ window.ProgressModule = (() => {
       cleanTrackers,
       cleanRelapses,
       reminderLogs,
+      chessSessions,
+      chessLogs,
     } = dataCache;
 
     const todayStr = toDateStr(new Date());
@@ -361,6 +371,8 @@ window.ProgressModule = (() => {
           photoXp: 0,
           tutoringMin: 0,
           cleanRaw: 0,
+          chessBlockDone: false,
+          chessGames: 0,
         };
       }
       return daily[d];
@@ -571,6 +583,24 @@ window.ProgressModule = (() => {
       }
     });
 
+    // 9. Šachy (20 XP za splněný denní blok + 10 XP za zapsanou partii, cap 30 XP/d za partie -> max 50 XP/d)
+    let completedChessBlocks = 0;
+    let totalChessLogs = 0;
+
+    chessSessions.forEach((cs) => {
+      if (!cs.completed || !cs.session_date || cs.session_date > todayStr) return;
+      completedChessBlocks++;
+      const bucket = ensureDay(cs.session_date);
+      if (bucket) bucket.chessBlockDone = true;
+    });
+
+    chessLogs.forEach((cl) => {
+      if (!cl.played_at || cl.played_at > todayStr) return;
+      totalChessLogs++;
+      const bucket = ensureDay(cl.played_at);
+      if (bucket) bucket.chessGames++;
+    });
+
     // Chronologické sečtení dnů + Streak multiplikátor (1.00× až 1.20×)
     const sortedDates = Object.keys(daily).sort();
     const xpByDate = {};
@@ -582,6 +612,7 @@ window.ProgressModule = (() => {
     let tutoringXpTotal = 0;
     let cleanXpTotal = 0;
     let photoXpTotal = 0;
+    let chessXpTotal = 0;
     let bonusStreakXpTotal = 0;
 
     let runningStreak = 0;
@@ -608,9 +639,11 @@ window.ProgressModule = (() => {
       const dHabitCombo = activeSkillsCount >= 3 && skillsDoneCount >= activeSkillsCount ? 15 : 0;
       const dHabit = dHabitBase + dHabitCombo + b.graduationXp + dReminders;
       const dPhoto = b.photoXp;
+      const dChess = (b.chessBlockDone ? 20 : 0) + Math.min(30, b.chessGames * 10);
       const dClean = Math.min(200, b.cleanRaw);
 
-      const activeBase = dTodo + dFocus + dMilestone + dPlan + dWorkout + dLog + dHabit + dTutoring + dPhoto;
+      const activeBase =
+        dTodo + dFocus + dMilestone + dPlan + dWorkout + dLog + dHabit + dTutoring + dPhoto + dChess;
       if (activeBase <= 0 && dClean <= 0) return;
 
       let finalDayXp = 0;
@@ -639,6 +672,7 @@ window.ProgressModule = (() => {
       tutoringXpTotal += dTutoring;
       cleanXpTotal += dClean;
       photoXpTotal += dPhoto;
+      chessXpTotal += dChess;
       bonusStreakXpTotal += finalDayXp - baseSum;
 
       xpByDate[d] = finalDayXp;
@@ -677,6 +711,8 @@ window.ProgressModule = (() => {
         completedTodos * 3 +
           completedMilestones * 6 +
           graduatedSkillsCount * 10 +
+          completedChessBlocks * 4 +
+          totalChessLogs * 1.5 +
           ((totalFocusMin + totalTutoringMin) / 60) * 2.5
       )
     );
@@ -740,6 +776,7 @@ window.ProgressModule = (() => {
       habitXp: habitXpTotal,
       tutoringXp: tutoringXpTotal,
       cleanXp: cleanXpTotal,
+      chessXp: chessXpTotal,
       bonusStreakXp: bonusStreakXpTotal,
       totalFocusMin,
       totalTutoringMin,
@@ -747,6 +784,8 @@ window.ProgressModule = (() => {
       completedPlansCount,
       completedMilestones,
       graduatedSkillsCount,
+      completedChessBlocks,
+      totalChessLogs,
       totalTonnage,
       completedTodos,
       completedSubtasks,
@@ -928,6 +967,7 @@ window.ProgressModule = (() => {
       el.progKpiGrid.innerHTML = [
         `<div class="kpi-card kpi-glow"><span class="kpi-label">Achievementy</span><span class="kpi-value kpi-accent mono">${unlockedCnt} / ${r.achievements.length}</span><span class="kpi-sub">${Math.round((unlockedCnt / Math.max(1, r.achievements.length)) * 100)} % dokončeno</span></div>`,
         `<div class="kpi-card"><span class="kpi-label">Fokus & Plány</span><span class="kpi-value mono">${r.focusXp.toLocaleString('cs-CZ')} XP</span><span class="kpi-sub">${focusHours} h · ${r.completedPlansCount} plánů</span></div>`,
+        `<div class="kpi-card"><span class="kpi-label">Šachy</span><span class="kpi-value mono">${r.chessXp.toLocaleString('cs-CZ')} XP</span><span class="kpi-sub">${r.completedChessBlocks} bloků · ${r.totalChessLogs} partií · cap 50/d</span></div>`,
         `<div class="kpi-card"><span class="kpi-label">Doučování</span><span class="kpi-value mono">${r.tutoringXp.toLocaleString('cs-CZ')} XP</span><span class="kpi-sub">${tutorHours} h (${r.completedTutoringCount} lekcí) · cap 90/d</span></div>`,
         `<div class="kpi-card"><span class="kpi-label">Dny bez…</span><span class="kpi-value mono">${r.cleanXp.toLocaleString('cs-CZ')} XP</span><span class="kpi-sub">10→100 XP/blok · cap 200/d</span></div>`,
         `<div class="kpi-card"><span class="kpi-label">Gym & Strava</span><span class="kpi-value mono">${(r.workoutXp + r.logXp).toLocaleString('cs-CZ')} XP</span><span class="kpi-sub">Cap 80 gym + 55 strava/d</span></div>`,
@@ -1219,6 +1259,8 @@ window.ProgressModule = (() => {
         cleanTrackers: [],
         cleanRelapses: [],
         reminderLogs: [],
+        chessSessions: [],
+        chessLogs: [],
       };
     },
   };
