@@ -1,7 +1,7 @@
 (() => {
   const API_KEY_STORAGE = 'lifeos_gemini_api_key';
-  const MODEL_CACHE_KEY = 'lifeos_gemini_working_model_v3';
-  const REQUEST_TIMEOUT_MS = 25000;
+  const MODEL_CACHE_KEY = 'lifeos_gemini_working_model_v4';
+  const REQUEST_TIMEOUT_MS = 30000;
 
   const el = {};
   let initialized = false;
@@ -43,7 +43,8 @@
     }
   }
 
-  function compressToBase64Jpeg(file, maxSide = 900, quality = 0.68) {
+  // Zachová ostrý text i na vysokých mobilních screenshotech (neoseká šířku na ~400 px)
+  function compressToBase64Jpeg(file, maxWidth = 1100, maxHeight = 2200, quality = 0.82) {
     return new Promise((resolve, reject) => {
       const reader = new FileReader();
       reader.onerror = () => reject(new Error('Nepodařilo se načíst obrázek.'));
@@ -52,15 +53,10 @@
         img.onerror = () => reject(new Error('Nepodporovaný formát obrázku.'));
         img.onload = () => {
           let { width, height } = img;
-          if (width > maxSide || height > maxSide) {
-            if (width >= height) {
-              height = Math.round((height * maxSide) / width);
-              width = maxSide;
-            } else {
-              width = Math.round((width * maxSide) / height);
-              height = maxSide;
-            }
-          }
+          const scale = Math.min(1, maxWidth / width, maxHeight / height);
+          width = Math.round(width * scale);
+          height = Math.round(height * scale);
+
           const canvas = document.createElement('canvas');
           canvas.width = width;
           canvas.height = height;
@@ -96,11 +92,11 @@
       )
       .map((m) => m.name.replace(/^models\//, ''));
 
-    // Upřednostní rychlé Flash-Lite modely pro OCR, pak klasický Flash
+    // Vyvážené pořadí: nejdřív stabilní Flash / Flash-Lite s nejvyšší verzí
     models.sort((a, b) => {
       const score = (name) => {
         let s = 0;
-        if (/lite/i.test(name)) s += 50;
+        if (/lite/i.test(name)) s += 10;
         if (/preview|exp/i.test(name)) s -= 15;
         const ver = name.match(/gemini-(\d+(?:\.\d+)?)/i);
         if (ver) s += parseFloat(ver[1]) * 100;
@@ -116,7 +112,7 @@
   async function callGenerateContentOnce(apiKey, model, parts, thinkingConfig) {
     const generationConfig = {
       temperature: 0.1,
-      maxOutputTokens: 2048,
+      maxOutputTokens: 4096,
       responseMimeType: 'application/json',
     };
     if (thinkingConfig) {
@@ -140,7 +136,6 @@
   }
 
   async function callGenerateContent(apiKey, model, parts) {
-    // Gemini 3.x používá thinkingLevel, starší thinkingBudget; pokud ani jedno nezná, pošle bez něj
     const configs = [{ thinkingLevel: 'minimal' }, { thinkingBudget: 0 }, null];
     let lastRes = null;
 
@@ -159,6 +154,87 @@
     return lastRes;
   }
 
+  function parseNumber(val, fallback = 0) {
+    if (typeof val === 'number' && Number.isFinite(val)) return val;
+    if (typeof val === 'string') {
+      const m = val.replace(',', '.').match(/-?\d+(?:\.\d+)?/);
+      if (m) return Number(m[0]);
+    }
+    return fallback;
+  }
+
+  // Zpracuje jak ploché { sets: [...] }, tak vnořené { exercises: [{ name, sets: [...] }] }
+  function normalizeParsedWorkout(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+
+    const flatSets = [];
+    const pushSet = (exerciseName, s) => {
+      if (!s || typeof s !== 'object') return;
+      const exercise = String(s.exercise || s.exercise_name || s.name || exerciseName || '').trim();
+      const reps = Math.round(parseNumber(s.reps ?? s.repetitions ?? s.count, 0));
+      const weight_kg = parseNumber(s.weight_kg ?? s.weight ?? s.kg, 0);
+      const is_warmup = Boolean(
+        s.is_warmup ?? s.warmup ?? (typeof s.type === 'string' && /warm|^w$/i.test(s.type))
+      );
+      if (exercise && reps > 0) {
+        flatSets.push({ exercise, weight_kg, reps, is_warmup });
+      }
+    };
+
+    if (Array.isArray(raw)) {
+      raw.forEach((item) => pushSet('', item));
+      return flatSets.length ? { name: null, date: null, duration_min: null, sets: flatSets } : null;
+    }
+
+    if (Array.isArray(raw.sets)) {
+      raw.sets.forEach((s) => pushSet('', s));
+    }
+
+    if (!flatSets.length && Array.isArray(raw.exercises)) {
+      raw.exercises.forEach((ex) => {
+        const exName = ex?.name || ex?.exercise || ex?.title || '';
+        if (Array.isArray(ex?.sets)) {
+          ex.sets.forEach((s) => pushSet(exName, s));
+        }
+      });
+    }
+
+    if (!flatSets.length) return null;
+
+    return {
+      name: raw.name || raw.workout_name || null,
+      date: raw.date || raw.workout_date || null,
+      duration_min: raw.duration_min != null ? parseNumber(raw.duration_min, null) : null,
+      sets: flatSets,
+    };
+  }
+
+  function extractJsonFromResponse(responseJson) {
+    const parts = responseJson?.candidates?.[0]?.content?.parts || [];
+    const rawText = parts.map((p) => p.text || '').join('\n').trim();
+    if (!rawText) return null;
+
+    const cleaned = rawText
+      .replace(/^```(?:json)?\s*/i, '')
+      .replace(/```$/i, '')
+      .trim();
+
+    try {
+      return JSON.parse(cleaned);
+    } catch (_) {
+      const start = cleaned.indexOf('{');
+      const end = cleaned.lastIndexOf('}');
+      if (start !== -1 && end > start) {
+        try {
+          return JSON.parse(cleaned.slice(start, end + 1));
+        } catch (__) {
+          return null;
+        }
+      }
+      return null;
+    }
+  }
+
   async function parseScreenshotsWithGemini(files) {
     const apiKey = getApiKey();
     if (!apiKey) {
@@ -170,7 +246,7 @@
     const parts = [];
 
     for (let i = 0; i < imageList.length; i++) {
-      setStatus(`Zmenšuji fotku ${i + 1}/${imageList.length}…`);
+      setStatus(`Připravuji fotku ${i + 1}/${imageList.length}…`);
       const b64 = await compressToBase64Jpeg(imageList[i]);
       parts.push({
         inline_data: {
@@ -180,10 +256,27 @@
       });
     }
 
-    const prompt = `Vyčti ze screenshotů tréninku všechny cviky a série. Duplicity z překryvu odstraň.
-Vrať POUZE validní JSON:
-{"name":"Push/Pull/Legs nebo název","date":"YYYY-MM-DD nebo null","duration_min":číslo nebo null,"sets":[{"exercise":"název","weight_kg":číslo,"reps":číslo,"is_warmup":false}]}
-Pravidla: "3x10 60kg" rozbal na 3 objekty; lb přepočítej na kg (×0.4536); vlastní váha = 0; bez textu mimo JSON.`;
+    const prompt = `Jsi přesný OCR extraktor tréninků z fitness aplikací (Hevy, Strong, Fitbod, poznámky apod.).
+Z přiložených screenshotů vyčti VŠECHNY cviky a VŠECHNY jejich série (váha a počet opakování).
+Pokud je screenshotů více a překrývají se, duplicitní série uveď jen jednou.
+
+Vrať POUZE validní JSON přesně v tomto tvaru:
+{
+  "name": "název tréninku (nebo Push/Pull/Legs podle cviků)",
+  "date": "YYYY-MM-DD pokud je na obrázku datum, jinak null",
+  "duration_min": číslo v minutách nebo null,
+  "sets": [
+    { "exercise": "název cviku", "weight_kg": 60, "reps": 10, "is_warmup": false }
+  ]
+}
+
+Pravidla:
+- Každý řádek série (např. "1 | 60 kg × 10") převeď na jeden objekt v "sets".
+- Zápis typu "3×10 60kg" rozbal na 3 objekty v "sets".
+- Pokud je váha v lb/lbs, přepočítej na kg (× 0.4536, zaokrouhli na 0.5).
+- U cviků s vlastní váhou bez zátěže (např. kliky, shyby, BW) dej weight_kg: 0.
+- Série označená "W" nebo "Warmup" má is_warmup: true.
+- Nepřidávej žádný text mimo JSON.`;
 
     parts.push({ text: prompt });
 
@@ -201,8 +294,7 @@ Pravidla: "3x10 60kg" rozbal na 3 objekty; lb přepočítej na kg (×0.4536); vl
       throw new Error('Pro tento API klíč nebyl nalezen žádný dostupný Flash model.');
     }
 
-    let responseJson = null;
-    let lastError = 'Nepodařilo se zpracovat screenshot.';
+    let lastError = 'Na screenshotu se nepodařilo najít žádné série cviků.';
 
     const tryList = async (list) => {
       const subset = list.slice(0, 4);
@@ -220,16 +312,26 @@ Pravidla: "3x10 60kg" rozbal na 3 objekty; lb přepočítej na kg (×0.4536); vl
           const res = await callGenerateContent(apiKey, model, parts);
           clearInterval(tick);
 
-          if (res.ok) {
+          if (!res.ok) {
+            const msg = res.json?.error?.message || `Chyba API (${res.status})`;
+            lastError = `${model}: ${msg}`;
+            console.warn('[WorkoutOCR]', lastError);
+            if (res.status === 401 || res.status === 403) {
+              throw new Error(lastError);
+            }
+            continue;
+          }
+
+          const rawParsed = extractJsonFromResponse(res.json);
+          const normalized = normalizeParsedWorkout(rawParsed);
+
+          if (normalized && normalized.sets.length > 0) {
             localStorage.setItem(MODEL_CACHE_KEY, model);
-            return res.json;
+            return normalized;
           }
-          const msg = res.json?.error?.message || `Chyba API (${res.status})`;
-          lastError = `${model}: ${msg}`;
-          console.warn('[WorkoutOCR]', lastError);
-          if (res.status === 401 || res.status === 403) {
-            throw new Error(lastError);
-          }
+
+          console.warn(`[WorkoutOCR] ${model} vrátil prázdné série:`, rawParsed, res.json);
+          lastError = 'Na screenshotu se nepodařilo najít žádné série cviků.';
         } catch (err) {
           clearInterval(tick);
           lastError = `${model}: ${err.message}`;
@@ -237,34 +339,27 @@ Pravidla: "3x10 60kg" rozbal na 3 objekty; lb přepočítej na kg (×0.4536); vl
           if (/401|403|API key/i.test(err.message)) {
             throw new Error(lastError);
           }
-          // Při timeoutu nebo chybě modelu pokračuje na další model v seznamu
         }
       }
       return null;
     };
 
-    responseJson = await tryList(candidates);
+    let parsed = await tryList(candidates);
 
-    if (!responseJson && cached) {
+    // Pokud uložený model nenašel série nebo selhal, zkusí ostatní dostupné modely
+    if (!parsed && cached) {
       localStorage.removeItem(MODEL_CACHE_KEY);
-      setStatus('Uložený model neodpověděl, zkouším další…');
+      setStatus('Zkouším přesnější Gemini model…');
       const fresh = (await discoverFlashModels(apiKey)).filter((m) => m !== cached);
       if (fresh.length) {
-        responseJson = await tryList(fresh);
+        parsed = await tryList(fresh);
       }
     }
 
-    if (!responseJson) {
+    if (!parsed) {
       throw new Error(lastError);
     }
 
-    const rawText = responseJson?.candidates?.[0]?.content?.parts?.[0]?.text || '';
-    const cleaned = rawText.replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
-    const parsed = JSON.parse(cleaned);
-
-    if (!parsed || !Array.isArray(parsed.sets) || !parsed.sets.length) {
-      throw new Error('Na screenshotu se nepodařilo najít žádné série cviků.');
-    }
     return parsed;
   }
 
