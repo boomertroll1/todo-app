@@ -14,6 +14,11 @@
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%2300f0ff'/%3E%3Cpath d='M18 33l10 10 18-22' fill='none' stroke='%2307090f' stroke-width='7' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="./style.css">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+  <script defer src="./study-module.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4"></script>
   <script src="./stats.js" defer></script>
@@ -113,7 +118,7 @@
       </div>
     </section>
 
-    <!-- Přepínač modulů (6 hlavních záložek) -->
+    <!-- Přepínač modulů (7 hlavních záložek) -->
     <nav class="module-tabs" role="tablist">
       <button type="button" class="module-tab active" data-module="todos">Úkoly</button>
       <button type="button" class="module-tab" data-module="calendar">Kalendář</button>
@@ -121,12 +126,12 @@
       <button type="button" class="module-tab" data-module="workouts">Tréninky</button>
       <button type="button" class="module-tab" data-module="progress">Progres</button>
       <button type="button" class="module-tab" data-module="ranks">Ranky</button>
+      <button type="button" class="module-tab" data-module="study">Studium</button>
     </nav>
 
     <!-- MODUL 1: ÚKOLY, FOKUS, ROZVRH, DOUČOVÁNÍ & DNY BEZ... -->
     <section id="module-todos" class="module-panel">
       <div class="ranks-subtabs" role="tablist">
-        
         <button type="button" class="chip todos-subtab active" data-todos-tab="main">Úkoly</button>
         <button type="button" class="chip todos-subtab" data-todos-tab="focus">Fokus & Dlouhodobé</button>
         <button type="button" class="chip todos-subtab" data-todos-tab="schedule">Rozvrh</button>
@@ -139,7 +144,6 @@
 
       <!-- Podpanel A: Každodenní připomínky + Jednorázové úkoly -->
       <div id="todos-panel-main" class="stack">
-        <!-- Každodenní opakované připomínky (o půlnoci se samy resetují) -->
         <section class="card stack-sm">
           <div class="card-header-row">
             <div>
@@ -188,7 +192,6 @@
             <ul id="subtask-draft-list" class="subtask-draft-list"></ul>
           </div>
 
-          <!-- Zvýrazněná kolonka pro fotky / zadání k úkolu -->
           <div class="attachment-builder">
             <div class="attachment-bar">
               <input id="todo-photo-input" type="file" accept="image/*" multiple class="hidden">
@@ -224,7 +227,6 @@
       <div id="todos-panel-focus" class="stack hidden">
         <div id="focus-summary-bar" class="kpi-grid"></div>
 
-        <!-- Plánovač dnů (propisuje se do Kalendáře) -->
         <section class="card stack-sm">
           <div class="card-header-row">
             <div>
@@ -243,7 +245,6 @@
           <div id="focus-plan-list" class="stack-sm"></div>
         </section>
 
-        <!-- Deep Work Časovač -->
         <section class="card timer-card stack-sm">
           <div class="card-header-row">
             <h2>Deep Work Časovač (0.5 XP/min do 3h, cap 120 XP/d)</h2>
@@ -272,7 +273,6 @@
           </div>
         </section>
 
-        <!-- Dlouhodobé učení & Roční heatmapy -->
         <form id="focus-add-skill-form" class="card stack-sm">
           <div class="card-header-row">
             <div>
@@ -464,6 +464,7 @@
 
         <div id="clean-trackers-list" class="stack"></div>
       </div>
+
       <!-- Podpanel F: Šachy · Trénink -->
       <div id="todos-panel-chess-train" class="stack hidden">
         <section id="chess-stoploss-bar" class="card chess-stoploss-bar">
@@ -629,33 +630,33 @@
       </div>
     </section>
 
-    <!-- Podpanel F: Kalkulačka (Průměr × Konstanta) -->
-      <div id="todos-panel-calc" class="stack hidden">
-        <div id="calc-kpi-grid" class="kpi-grid"></div>
+    <!-- Podpanel H: Kalkulačka (Průměr × Konstanta) -->
+    <div id="todos-panel-calc" class="stack hidden">
+      <div id="calc-kpi-grid" class="kpi-grid"></div>
 
-        <section class="card stack-sm">
-          <div class="card-header-row">
-            <div>
-              <h2>Průměr & Násobení konstantou</h2>
-              <span id="calc-parsed-hint" class="muted">Zadej čísla oddělená mezerou, středníkem nebo novým řádkem</span>
-            </div>
-            <div class="header-actions">
-              <button type="button" id="calc-copy-btn" class="btn btn-primary" disabled>Kopírovat výsledek</button>
-              <button type="button" id="calc-clear-btn" class="btn btn-ghost">Vymazat</button>
-            </div>
+      <section class="card stack-sm">
+        <div class="card-header-row">
+          <div>
+            <h2>Průměr & Násobení konstantou</h2>
+            <span id="calc-parsed-hint" class="muted">Zadej čísla oddělená mezerou, středníkem nebo novým řádkem</span>
           </div>
+          <div class="header-actions">
+            <button type="button" id="calc-copy-btn" class="btn btn-primary" disabled>Kopírovat výsledek</button>
+            <button type="button" id="calc-clear-btn" class="btn btn-ghost">Vymazat</button>
+          </div>
+        </div>
 
-          <label class="field">
-            <span>Hodnoty (čísla)</span>
-            <textarea id="calc-values-input" rows="5" placeholder="Např.&#10;82,4&#10;82,1&#10;81,9&#10;nebo: 10 20 30 40" style="width:100%; resize:vertical; font-family:var(--font-mono, monospace); padding:10px; border-radius:10px; background:rgba(7,9,15,0.65); color:inherit; border:1px solid rgba(148,163,184,0.25);"></textarea>
-          </label>
+        <label class="field">
+          <span>Hodnoty (čísla)</span>
+          <textarea id="calc-values-input" rows="5" placeholder="Např.&#10;82,4&#10;82,1&#10;81,9&#10;nebo: 10 20 30 40" style="width:100%; resize:vertical; font-family:var(--font-mono, monospace); padding:10px; border-radius:10px; background:rgba(7,9,15,0.65); color:inherit; border:1px solid rgba(148,163,184,0.25);"></textarea>
+        </label>
 
-          <label class="field">
-            <span>Konstanta (k)</span>
-            <input id="calc-const-input" type="text" inputmode="decimal" value="1" placeholder="Např. 1,25 nebo 300">
-          </label>
-        </section>
-      </div>
+        <label class="field">
+          <span>Konstanta (k)</span>
+          <input id="calc-const-input" type="text" inputmode="decimal" value="1" placeholder="Např. 1,25 nebo 300">
+        </label>
+      </section>
+    </div>
 
     <!-- MODUL 2: KALENDÁŘ -->
     <section id="module-calendar" class="module-panel hidden">
@@ -839,7 +840,6 @@
 
     <!-- MODUL 4: TRÉNINKY & SÍLA -->
     <section id="module-workouts" class="module-panel hidden">
-      <!-- Rychlé přepnutí Rest day (max 3 po sobě, 0 XP) -->
       <section id="rest-day-bar" class="card rest-day-bar">
         <div class="rest-day-info">
           <strong>Rest day (max 3 po sobě · 0 XP)</strong>
@@ -848,7 +848,6 @@
         <button type="button" id="rest-day-btn" class="btn btn-ghost">Nastavit Rest day</button>
       </section>
 
-      <!-- AI Import tréninku ze screenshotu -->
       <section id="wo-ocr-card" class="card stack-sm ocr-card">
         <div class="card-header-row">
           <div>
@@ -1142,6 +1141,11 @@
           </div>
         </section>
       </div>
+    </section>
+
+    <!-- MODUL 7: STUDIUM (AI + LaTeX + FSRS) -->
+    <section id="module-study" class="module-panel hidden">
+      <div id="study-view"></div>
     </section>
   </main>
 

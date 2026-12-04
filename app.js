@@ -41,6 +41,7 @@ const el = {
   moduleWorkouts: document.getElementById('module-workouts'),
   moduleProgress: document.getElementById('module-progress'),
   moduleRanks: document.getElementById('module-ranks'),
+  moduleStudy: document.getElementById('module-study'),
 
   todosSubtabs: document.querySelectorAll('.todos-subtab'),
   todosPanelMain: document.getElementById('todos-panel-main'),
@@ -263,7 +264,7 @@ function switchModule(moduleName) {
     moduleName = 'todos';
   }
 
-  const validModules = ['todos', 'calendar', 'gym', 'workouts', 'progress', 'ranks'];
+  const validModules = ['todos', 'calendar', 'gym', 'workouts', 'progress', 'ranks', 'study'];
   if (!validModules.includes(moduleName)) moduleName = 'todos';
 
   state.activeModule = moduleName;
@@ -277,6 +278,7 @@ function switchModule(moduleName) {
   el.moduleWorkouts.classList.toggle('hidden', moduleName !== 'workouts');
   el.moduleProgress.classList.toggle('hidden', moduleName !== 'progress');
   el.moduleRanks.classList.toggle('hidden', moduleName !== 'ranks');
+  if (el.moduleStudy) el.moduleStudy.classList.toggle('hidden', moduleName !== 'study');
 
   const titles = {
     todos: 'Úkoly, Rozvrh & Fokus',
@@ -285,6 +287,7 @@ function switchModule(moduleName) {
     workouts: 'Tréninky & Síla',
     progress: 'Progres & Achievementy',
     ranks: 'Ranky & XP Systém',
+    study: 'Studium · AI & LaTeX',
   };
   el.pageTitle.textContent = titles[moduleName] || 'Úkoly';
 
@@ -299,6 +302,10 @@ function switchModule(moduleName) {
   if (moduleName === 'ranks') {
     switchRanksSubtab(state.activeRanksTab);
     window.ProgressModule?.onShowRanks();
+  }
+  if (moduleName === 'study' && state.user && !window._studyLoaded) {
+    window._studyLoaded = true;
+    window.initStudyModule?.(db, 'study-view');
   }
 }
 
@@ -661,6 +668,7 @@ el.refreshBtn.addEventListener('click', () => {
   window.ProgressModule?.refresh();
   window.ChessTrainingModule?.refresh();
   window.ChessAnalyticsModule?.refresh();
+  if (window._studyLoaded) window.initStudyModule?.(db, 'study-view');
   showToast('Systém synchronizován.');
 });
 
@@ -909,6 +917,9 @@ db.auth.onAuthStateChange((_event, session) => {
   } else {
     state.user = null;
     state.todos = [];
+    window._studyLoaded = false;
+    const studyEl = document.getElementById('study-view');
+    if (studyEl) studyEl.innerHTML = '';
     window.RemindersModule?.reset();
     window.CleanModule?.reset();
     window.FocusModule?.reset();
