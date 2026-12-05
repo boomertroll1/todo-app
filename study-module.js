@@ -1,7 +1,8 @@
-// study-module.js (GitHub Pages + Supabase + přímé Gemini API + Průvodce + Přednášky / Příklady / Testy)
+// study-module.js (GitHub Pages + Supabase + přímé Gemini API + Průvodce + Materiály + Batch generování)
 (function () {
   const LS_KEY = "study_gemini_api_key";
   const LS_MODEL = "study_gemini_model";
+  const LS_RECENT = "study_recent_problems_v1";
   const DEFAULT_MODEL = "gemini-3.5-flash-lite";
 
   const DOC_TYPES = {
@@ -35,10 +36,27 @@
   ].join("\n");
 
   const LATEX_RULE =
-    "KAŽDÝ matematický výraz, vzorec i proměnnou VŽDY obal do $...$ (v textu) nebo $$...$$ (na samostatný řádek). Používej normální jednoduché zpětné lomítko pro LaTeX příkazy (\\sum, \\frac, \\lim, \\to, \\infty), NIKDY je nedvojitě neescapuj na \\\\sum nebo \\\\frac (dvojité \\\\ používej jen pro nový řádek v maticích). NIKDY nepoužívej \\textbackslash. České texty nepiš dovnitř $...$ bez \\text{...}.";
+    "KAŽDÝ matematický výraz, vzorec i proměnnou VŽDY obal do $...$ (v textu) nebo $$...$$ (na samostatný řádek). Používej normální jednoduché zpětné lomítko pro LaTeX příkazy (\\sum, \\frac, \\lim, \\to, \\infty), NIKDY je nedvojitě neescapuj na \\\\sum nebo \\\\frac (dvojité \\\\ používej jen pro nový řádek v maticích). NIKDY nepoužívej \\textbackslash ani \\(...\\) / \\[...\\]. České texty nepiš dovnitř $...$ bez \\text{...}.";
 
   const GUIDE_NO_TRIVIAL_RULE =
     "PŘÍSNÝ ZÁKAZ TRIVIÁLNÍCH OTÁZEK: NIKDY se neptej na banální aritmetiku, sčítání/násobení čísel ani mechanické dosazování (jako 'kolik je a + a pro a = 2'). Rutinní numerické výpočty a úpravy za studenta klidně rovnou dopočítej a zobraz v průběžném řešení. Ptej se VÝHRADNĚ na to, v čem student tápal: výběr správné metody nebo věty a proč, ověření předpokladů, sestavení matice/rovnice, strukturu důkazu, klíčový trik v dalším kroku nebo formální zápis.";
+
+  const ARCHETYPE_SETS = [
+    [
+      "1) Racionální lomený výraz / podíl polynomů nebo matic bez exponenciály v exponentu",
+      "2) Výraz s odmocninami nebo iracionálními členy (např. rozdíly odmocnin)",
+      "3) Výraz s faktoriálem, exponenciálou nebo kombinací n! a c^n",
+      "4) Alternující, goniometrický nebo cyklometrický výraz (např. (-1)^n, sin, cos, arctg)",
+      "5) Úloha s parametrem a \\in \\mathbb{R} nebo chyták (např. hraniční případ / rozhodni a zdůvodni)",
+    ],
+    [
+      "1) Výraz s přirozeným logaritmem (\\ln) nebo mocninou s logaritmem",
+      "2) Úloha vedoucí na soustavu / podmínku existence nebo speciální případ",
+      "3) Podíl dvou exponenciálních nebo geometrických členů s různými základy",
+      "4) Netriviální algebraická úprava (doplnění na čtverec, rozklad na parciální zlomky, záměna pořadí)",
+      "5) Konceptuální / protipříkladová úloha (najdi chybu nebo rozhodni, zda tvrzení platí)",
+    ],
+  ];
 
   const SCHEMAS = {
     ingest_doc: {
@@ -73,15 +91,25 @@
       },
       required: ["clean_markdown", "concepts", "flashcards"],
     },
-    generate_exam: {
+    generate_exam_batch: {
       type: "OBJECT",
       properties: {
-        question_latex: { type: "STRING" },
-        difficulty: { type: "STRING", enum: ["easy", "medium", "hard"] },
-        hints: { type: "ARRAY", items: { type: "STRING" } },
-        verified_solution_latex: { type: "STRING" },
+        problems: {
+          type: "ARRAY",
+          items: {
+            type: "OBJECT",
+            properties: {
+              archetype: { type: "STRING" },
+              question_latex: { type: "STRING" },
+              difficulty: { type: "STRING", enum: ["easy", "medium", "hard"] },
+              hints: { type: "ARRAY", items: { type: "STRING" } },
+              verified_solution_latex: { type: "STRING" },
+            },
+            required: ["archetype", "question_latex", "difficulty", "hints", "verified_solution_latex"],
+          },
+        },
       },
-      required: ["question_latex", "difficulty", "hints", "verified_solution_latex"],
+      required: ["problems"],
     },
     evaluate_exam: {
       type: "OBJECT",
@@ -161,7 +189,8 @@
       mode: "mixed",
       useTeacherStyle: true,
       question: null,
-      prevQuestions: [],
+      queue: [],
+      queueKey: "",
       solvedCount: 0,
       showHints: 0,
       showSolution: false,
@@ -188,8 +217,32 @@
   function getModel() {
     return (localStorage.getItem(LS_MODEL) || DEFAULT_MODEL).trim();
   }
+  function escAttr(str) {
+    return String(str || "")
+      .replace(/&/g, "&amp;")
+      .replace(/"/g, "&quot;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;");
+  }
+  function getDocType(doc) {
+    return DOC_TYPES[doc?.doc_type] ? doc.doc_type : "lecture";
+  }
+  function docsByType(type) {
+    return state.docs.filter((d) => getDocType(d) === type);
+  }
 
-  const LS_RECENT = "study_recent_problems_v1";
+  function nextArchetypeBatch() {
+    const idx = Number(localStorage.getItem("study_arch_batch_idx") || 0);
+    localStorage.setItem("study_arch_batch_idx", String((idx + 1) % ARCHETYPE_SETS.length));
+    return ARCHETYPE_SETS[idx % ARCHETYPE_SETS.length];
+  }
+
+  function nextGuideArchetype() {
+    const flat = ARCHETYPE_SETS.flat();
+    const idx = Number(localStorage.getItem("study_guide_arch_idx") || 0);
+    localStorage.setItem("study_guide_arch_idx", String((idx + 1) % flat.length));
+    return flat[idx % flat.length];
+  }
 
   function getRecentProblems(topic) {
     try {
@@ -208,34 +261,9 @@
       const key = `${state.activeSubject?.id || 0}:${(topic || "").trim().toLowerCase()}`;
       const list = Array.isArray(map[key]) ? map[key] : [];
       list.push(text.slice(0, 350));
-      map[key] = list.slice(-12);
+      map[key] = list.slice(-10);
       localStorage.setItem(LS_RECENT, JSON.stringify(map));
     } catch {}
-  }
-
-  const VARIETY_HINTS = [
-    "Použij jinou třídu funkcí než v předchozích příkladech (např. racionální lomenou funkci, odmocninu nebo logaritmus).",
-    "Zvol výraz s exponenciálou, faktoriálem nebo kombinací mocnin (ne jen variaci na stejný zlomek).",
-    "Použij alternující nebo goniometrický člen (např. (-1)^n, cos(n\\pi), sin, arctg), pokud se na téma hodí.",
-    "Zvol příklad, kde je potřeba jiný algebraický trik (např. úprava mocniny, podíl polynomů různých stupňů nebo parametr).",
-  ];
-
-  function pickVarietyHint() {
-    return VARIETY_HINTS[Math.floor(Math.random() * VARIETY_HINTS.length)];
-  }
-
-  function escAttr(str) {
-    return String(str || "")
-      .replace(/&/g, "&amp;")
-      .replace(/"/g, "&quot;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;");
-  }
-  function getDocType(doc) {
-    return DOC_TYPES[doc?.doc_type] ? doc.doc_type : "lecture";
-  }
-  function docsByType(type) {
-    return state.docs.filter((d) => getDocType(d) === type);
   }
 
   function sanitizeLatex(text) {
@@ -256,7 +284,10 @@
       .replace(/\\\[([\s\S]*?)\\\]/g, (_, m) => `$$${m}$$`)
       .replace(/\\\(([\s\S]*?)\\\)/g, (_, m) => `$${m}$`);
 
-    if (!s.includes("$") && /\\(sum|frac|int|lim|prod|sqrt|left|right|infty|mathbb|begin|cdot|times|leq|geq|neq|to|alpha|beta|gamma|lambda|vec|hat|overline)/.test(s)) {
+    if (
+      !s.includes("$") &&
+      /\\(sum|frac|int|lim|prod|sqrt|left|right|infty|mathbb|begin|cdot|times|leq|geq|neq|to|alpha|beta|gamma|lambda|vec|hat|overline)/.test(s)
+    ) {
       const trimmed = s.trim();
       if (/^\\[a-zA-Z]+/.test(trimmed) && !/[ěščřžýáíéúůďťňĚŠČŘŽÝÁÍÉÚŮĎŤŇ]/.test(trimmed)) {
         return `$$${trimmed}$$`;
@@ -559,6 +590,8 @@
 
     rootEl.querySelector("#st-subj-select").onchange = async (e) => {
       state.activeSubject = state.subjects.find((s) => s.id === Number(e.target.value));
+      state.exam.queue = [];
+      state.exam.queueKey = "";
       await loadSubjectData();
       render();
     };
@@ -569,6 +602,8 @@
       if (error) { state.errorMsg = error.message; render(); return; }
       state.subjects.push(data);
       state.activeSubject = data;
+      state.exam.queue = [];
+      state.exam.queueKey = "";
       await loadSubjectData();
       render();
     };
@@ -873,6 +908,9 @@ ${LATEX_RULE}`;
   function renderExam(body) {
     const ex = state.exam;
     const hasTeacherDocs = docsByType("exam").length > 0 || docsByType("exercises").length > 0;
+    const nextLabel = ex.queue.length > 0
+      ? `Další příklad → (${ex.queue.length} v zásobě)`
+      : "Další příklad → (nová sada)";
 
     body.innerHTML = `
       <div class="st-card">
@@ -908,14 +946,14 @@ ${LATEX_RULE}`;
               </label>
             ` : ""}
           </div>
-          <button id="st-ex-gen" class="st-btn primary">Vygenerovat zadání</button>
+          <button id="st-ex-gen" class="st-btn primary">${ex.question && ex.queue.length > 0 ? `Další ze sady (${ex.queue.length})` : "Vygenerovat sadu zadání"}</button>
         </div>
       </div>
 
       ${ex.question ? `
         <div class="st-card">
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:8px;">
-            <strong style="color:#818cf8;font-size:13px;">Téma: ${ex.question.conceptTitle}</strong>
+            <strong style="color:#818cf8;font-size:13px;">Téma: ${escAttr(ex.question.conceptTitle)}</strong>
             <div style="display:flex;gap:8px;flex-wrap:wrap;">
               <button id="st-ex-stuck" class="st-btn warn">💡 Nevím jak na to</button>
               ${ex.question.hints.length > ex.showHints ? `<button id="st-hint-btn" class="st-btn">Nápověda (${ex.showHints}/${ex.question.hints.length})</button>` : ""}
@@ -949,7 +987,7 @@ ${LATEX_RULE}`;
         <div class="st-card" style="border-color:${ex.evaluation.is_passed ? "#10b981" : "#ef4444"}">
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;flex-wrap:wrap;gap:10px;">
             <h3 style="margin:0">${ex.evaluation.is_passed ? "✅ Uznáno" : "❌ Vráceno"} (${ex.evaluation.score}/100)</h3>
-            <button id="st-ex-next" class="st-btn primary">Další příklad →</button>
+            <button id="st-ex-next" class="st-btn primary">${nextLabel}</button>
           </div>
           <div class="st-grid">
             <div class="st-card" style="background:#052e16"><strong style="color:#6ee7b7">Co je správně</strong><div id="st-ev-ok" class="st-math"></div></div>
@@ -973,49 +1011,74 @@ ${LATEX_RULE}`;
 
     const runGenerate = async (isNext) => {
       state.errorMsg = "";
-      state.busyMsg = "Generuji zadání a ověřuji řešení...";
       ex.evaluation = null;
       ex.photos = [];
       ex.answerText = "";
       ex.showHints = 0;
       ex.showSolution = false;
-      if (!isNext) { ex.solvedCount = 0; }
-      render();
-      try {
-        let concept = null;
-        if (!ex.customTopic.trim()) {
-          concept = ex.conceptId
-            ? state.concepts.find((c) => String(c.id) === String(ex.conceptId))
-            : state.concepts[0];
-          if (!concept) throw new Error("Nahraj nejdřív materiály nebo napiš vlastní téma.");
+      if (!isNext) ex.solvedCount = 0;
+
+      let concept = null;
+      if (!ex.customTopic.trim()) {
+        concept = ex.conceptId
+          ? state.concepts.find((c) => String(c.id) === String(ex.conceptId))
+          : state.concepts[0];
+        if (!concept) {
+          state.errorMsg = "Nahraj nejdřív materiály nebo napiš vlastní téma.";
+          render();
+          return;
         }
-        const title = ex.customTopic.trim() || concept.title;
+      }
+
+      const title = ex.customTopic.trim() || concept.title;
+      const currentKey = `${state.activeSubject.id}|${title}|${ex.difficulty}|${ex.mode}|${ex.useTeacherStyle}`;
+
+      if (ex.queueKey === currentKey && ex.queue.length > 0) {
+        const nextQ = ex.queue.shift();
+        ex.question = { ...nextQ, conceptId: concept?.id || null, conceptTitle: `${title} · ${nextQ.archetype}`, baseTitle: title };
+        addRecentProblem(title, nextQ.question_latex);
+        render();
+        return;
+      }
+
+      state.busyMsg = "Generuji sadu 5 různorodých příkladů a ověřuji řešení...";
+      render();
+
+      try {
         const modeMap = {
-          practice: "TYP ZADÁNÍ: JEN PŘÍKLAD (konkrétní výpočetní úloha s hezkými čísly, bez definic a důkazů).",
-          theory: "TYP ZADÁNÍ: JEN TEORIE (přesná definice, věta s předpoklady, krátký důkaz nebo rozhodni/dokaž).",
-          mixed: "TYP ZADÁNÍ: KOMBINACE (a) krátká teoretická část, b) navazující konkrétní výpočetní příklad).",
+          practice: "TYP ZADÁNÍ: JEN PŘÍKLADY (konkrétní výpočetní úlohy s čistými čísly, bez definic).",
+          theory: "TYP ZADÁNÍ: JEN TEORIE (definice, věty s předpoklady, krátké důkazy, rozhodni/dokaž).",
+          mixed: "TYP ZADÁNÍ: KOMBINACE (a) krátká teoretická otázka, b) navazující výpočetní příklad).",
         };
-        const prev = getRecentProblems(title).join("\n---\n");
         const styleCtx = ex.useTeacherStyle ? buildTeacherStyleContext() : "";
+        const batchRules = nextArchetypeBatch().join("\n");
+
         const prompt = `
 Jsi přísný vysokoškolský cvičící předmětu "${state.activeSubject.name}".
-Vymysli zcela novou úlohu na téma: ${title}
+Vymysli PŘESNĚ 5 ZCELA ODLIŠNÝCH úloh na téma: "${title}".
 Kontext: ${concept?.content_latex || "(Vlastní téma)"}
 Obtížnost: ${ex.difficulty}
 ${modeMap[ex.mode] || modeMap.mixed}
 Pravidla vyučujícího:
 ${state.activeSubject.teacher_rules || ""}
 ${styleCtx ? `\n${styleCtx}\n` : ""}
-${prev ? `Dříve zadané příklady (NEOPAKUJ):\n${prev}` : ""}
-${prev ? `Dříve zadané příklady (PŘÍSNĚ ZAKÁZÁNO opakovat nebo jen změnit čísla/koeficienty ve stejném vzorci! Vymysli strukturálně úplně jiný příklad):\n${prev}` : ""}
-Diverzita zadání: ${pickVarietyHint()}
 
-V poli verified_solution_latex příklad pečlivě vyřeš krok po kroku a proveď kontrolu výsledku.
+POVINNÁ ROZMANITOST — každá z 5 úloh MUSÍ použít jiný matematický typ podle tohoto seznamu (NIKDY nekopíruj stejný vzorec jen se změnou koeficientů a nepoužívej otřepaný zlomek typu ((an+b)/(an-c))^(n^2)):
+${batchRules}
+
+Pokud některý z typů nedává pro toto téma smysl (např. v lineární algebře), nahraď ho jiným jasně odlišným typem objektu (matice 2×2/3×3, polynomy, vektory v R^n, zobrazení, parametr).
+U každé úlohy do pole archetype napiš 2–4 slova popisující použitý typ, a v verified_solution_latex úlohu pečlivě vyřeš a zkontroluj.
 Piš česky v Markdownu + LaTeXu. ${LATEX_RULE}`;
 
-        const q = await callGeminiDirect([{ text: prompt }], SCHEMAS.generate_exam, 0.85);
-        ex.question = { ...q, conceptId: concept?.id || null, conceptTitle: title };
-        ex.prevQuestions = [...ex.prevQuestions.slice(-5), q.question_latex];
+        const res = await callGeminiDirect([{ text: prompt }], SCHEMAS.generate_exam_batch, 0.95);
+        const list = Array.isArray(res.problems) ? res.problems : [];
+        if (list.length === 0) throw new Error("AI nevrátilo žádné příklady.");
+
+        ex.queueKey = currentKey;
+        const first = list.shift();
+        ex.queue = list;
+        ex.question = { ...first, conceptId: concept?.id || null, conceptTitle: `${title} · ${first.archetype}`, baseTitle: title };
+        addRecentProblem(title, first.question_latex);
       } catch (err) {
         state.errorMsg = err.message;
       }
@@ -1032,9 +1095,10 @@ Piš česky v Markdownu + LaTeXu. ${LATEX_RULE}`;
       }
       if (ex.showSolution) renderMdMath(body.querySelector("#st-ex-vsol"), ex.question.verified_solution_latex);
       body.querySelector("#st-ex-stuck").onclick = () => {
+        const cleanTitle = ex.question.baseTitle || ex.question.conceptTitle;
         state.guide.conceptId = ex.question.conceptId ? String(ex.question.conceptId) : "";
-        state.guide.topic = ex.question.conceptId ? "" : ex.question.conceptTitle;
-        state.guide.stuckOn = `Nevím, jak spočítat tenhle typ úlohy (${ex.question.conceptTitle}).`;
+        state.guide.topic = ex.question.conceptId ? "" : cleanTitle;
+        state.guide.stuckOn = `Nevím, jak spočítat tenhle typ úlohy (${cleanTitle}).`;
         state.guide.explanation = null;
         state.guide.session = null;
         state.subTab = "guide";
@@ -1264,10 +1328,10 @@ Vytvoř strukturované vysvětlení v češtině (Markdown + LaTeX):
 1. core_idea_latex: Stručně a k věci hlavní myšlenka / rozhodovací algoritmus (žádná vata).
 2. key_pitfalls: 3–4 konkrétní zlomová místa nebo časté chyby (včetně formálního zápisu vyučujícího).
 3. easy_example_latex: LEHČÍ vzorový příklad (zadání + kompletní postup krok za krokem s krátkým vysvětlením PROČ děláme každý klíčový krok).
-4. hard_example_latex: SLOŽITĚJŠÍ vzorový příklad (zápočtová/zkoušková úroveň, kde se objeví chyták nebo netriviální krok + kompletní postup).
+4. hard_example_latex: SLOŽITĚJŠÍ vzorový příklad (zápočtová/zkoušková úroveň, strukturálně jiný než lehčí příklad, s chytákem nebo netriviálním krokem + kompletní postup).
 ${LATEX_RULE}`;
 
-        g.explanation = await callGeminiDirect([{ text: prompt }], SCHEMAS.guide_explain, 0.3);
+        g.explanation = await callGeminiDirect([{ text: prompt }], SCHEMAS.guide_explain, 0.35);
       } catch (err) {
         state.errorMsg = err.message;
       }
@@ -1287,7 +1351,8 @@ ${LATEX_RULE}`;
       g.replyText = "";
       render();
       try {
-        const prev = getRecentProblems(title).join("\n---\n");
+        const archetype = nextGuideArchetype();
+        const prev = getRecentProblems(title).slice(-4).join("\n---\n");
         const prompt = `
 Jsi špičkový vysokoškolský tutor předmětu "${state.activeSubject.name}".
 Budeš studenta interaktivně provázet řešením jednoho NOVÉHO příkladu na téma: "${title}".
@@ -1296,8 +1361,9 @@ S čím měl student problém: ${g.stuckOn.trim() || "Celkový postup a klíčov
 Klíčové slabiny z vysvětlení: ${(g.explanation?.key_pitfalls || []).join(" | ")}
 Pravidla vyučujícího:
 ${state.activeSubject.teacher_rules || ""}
-${prev ? `Dříve zadané příklady (NEOPAKUJ ani neměň jen čísla ve stejném vzorci — zvol jinou strukturu výrazu):\n${prev}` : ""}
-Diverzita zadání: ${pickVarietyHint()}
+
+POVINNÝ TYP ZADÁNÍ: ${archetype} (pokud pro téma nedává smysl, zvol jiný netriviální matematický objekt a vyhni se otřepanému zlomku ((an+b)/(an-c))^(n^2)).
+${prev ? `Nedávné příklady (NEOPAKUJ ani neměň jen čísla):\n${prev}` : ""}
 
 ${GUIDE_NO_TRIVIAL_RULE}
 
@@ -1307,7 +1373,8 @@ Vygeneruj:
 3. first_question_latex: První konkrétní otázka, která míří rovnou na hlavní rozhodnutí / nastavení postupu (např. jakou metodu/větu použít, jak zapsat matici/rovnici, jaký předpoklad ověřit).
 Piš česky v Markdownu + LaTeXu. ${LATEX_RULE}`;
 
-        const started = await callGeminiDirect([{ text: prompt }], SCHEMAS.guide_start, 0.8);
+        const started = await callGeminiDirect([{ text: prompt }], SCHEMAS.guide_start, 0.85);
+        addRecentProblem(title, started.problem_latex);
         g.showExamples = false;
         g.session = {
           topicTitle: title,
