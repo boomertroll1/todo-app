@@ -1,4 +1,4 @@
-// study-module.js (100% klientská verze pro GitHub Pages + Supabase + přímé Gemini API)
+// study-module.js (100% klientská verze pro GitHub Pages + Supabase + přímé Gemini API + Interaktivní Průvodce)
 (function () {
   const LS_KEY = "study_gemini_api_key";
   const LS_MODEL = "study_gemini_model";
@@ -15,6 +15,9 @@
 
   const LATEX_RULE =
     "NIKDY nepoužívej příkaz \\textbackslash. Všechny LaTeX příkazy v JSONu korektně escapuj (např. \\in, \\mathbb{C}, \\mathbb{R}, \\frac{a}{b}) a česká slova nepiš dovnitř $...$ bez \\text{...}.";
+
+  const GUIDE_NO_TRIVIAL_RULE =
+    "PŘÍSNÝ ZÁKAZ TRIVIÁLNÍCH OTÁZEK: NIKDY se neptej na banální aritmetiku, sčítání/násobení čísel ani mechanické dosazování (jako 'kolik je a + a pro a = 2'). Rutinní numerické výpočty a úpravy za studenta klidně rovnou dopočítej a zobraz v průběžném řešení. Ptej se VÝHRADNĚ na to, v čem student tápal: výběr správné metody nebo věty a proč, ověření předpokladů, sestavení matice/rovnice, strukturu důkazu, klíčový trik v dalším kroku nebo formální zápis.";
 
   const SCHEMAS = {
     ingest_pdf: {
@@ -77,6 +80,40 @@
         "missing_steps", "model_solution_latex",
       ],
     },
+    guide_explain: {
+      type: "OBJECT",
+      properties: {
+        core_idea_latex: { type: "STRING" },
+        key_pitfalls: { type: "ARRAY", items: { type: "STRING" } },
+        easy_example_latex: { type: "STRING" },
+        hard_example_latex: { type: "STRING" },
+      },
+      required: ["core_idea_latex", "key_pitfalls", "easy_example_latex", "hard_example_latex"],
+    },
+    guide_start: {
+      type: "OBJECT",
+      properties: {
+        problem_latex: { type: "STRING" },
+        focus_point: { type: "STRING" },
+        first_question_latex: { type: "STRING" },
+      },
+      required: ["problem_latex", "focus_point", "first_question_latex"],
+    },
+    guide_step: {
+      type: "OBJECT",
+      properties: {
+        is_correct: { type: "BOOLEAN" },
+        feedback_latex: { type: "STRING" },
+        solution_so_far_latex: { type: "STRING" },
+        focus_point: { type: "STRING" },
+        next_question_latex: { type: "STRING" },
+        is_finished: { type: "BOOLEAN" },
+      },
+      required: [
+        "is_correct", "feedback_latex", "solution_so_far_latex",
+        "focus_point", "next_question_latex", "is_finished",
+      ],
+    },
   };
 
   const MAX_PHOTOS = 5;
@@ -109,6 +146,15 @@
       photos: [],
       evaluation: null,
     },
+    guide: {
+      conceptId: "",
+      topic: "",
+      stuckOn: "",
+      explanation: null,
+      showExamples: true,
+      session: null, // { problem, solutionSoFar, currentQuestion, focusPoint, isFinished, history: [{q, a, ok, feedback}] }
+      replyText: "",
+    },
     busyMsg: "",
     errorMsg: "",
   };
@@ -118,6 +164,13 @@
   }
   function getModel() {
     return (localStorage.getItem(LS_MODEL) || DEFAULT_MODEL).trim();
+  }
+  function escAttr(str) {
+    return String(str || "")
+      .replace(/&/g, "&amp;")
+      .replace(/"/g, "&quot;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;");
   }
 
   function sanitizeLatex(text) {
@@ -312,6 +365,7 @@
       .st-btn:hover { background: #334155; }
       .st-btn.active, .st-btn.primary { background: #4f46e5; border-color: #6366f1; color: #fff; }
       .st-btn.success { background: #059669; border-color: #10b981; color: #fff; }
+      .st-btn.warn { background: #92400e; border-color: #d97706; color: #fef3c7; }
       .st-btn.danger { background: #7f1d1d; border-color: #b91c1c; color: #fecaca; }
       .st-card { background: #0f172a; border: 1px solid #1e293b; border-radius: 12px; padding: 15px; margin-bottom: 12px; }
       .st-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
@@ -325,6 +379,10 @@
       .st-photo img { width: 100%; height: 100px; object-fit: cover; display: block; }
       .st-photo button { position: absolute; top: 4px; right: 4px; background: rgba(0,0,0,.75); color: #f87171; border: none; border-radius: 4px; cursor: pointer; padding: 2px 6px; }
       .st-pill-group { display: inline-flex; gap: 4px; background: #020617; border: 1px solid #334155; border-radius: 8px; padding: 3px; }
+      .st-step-item { border-left: 3px solid #334155; padding: 8px 12px; margin-bottom: 10px; background: #020617; border-radius: 0 8px 8px 0; }
+      .st-step-item.ok { border-left-color: #10b981; }
+      .st-step-item.bad { border-left-color: #f59e0b; }
+      .st-badge { display: inline-block; font-size: 11px; padding: 2px 8px; border-radius: 999px; background: #1e1b4b; color: #a5b4fc; border: 1px solid #4338ca; }
     `;
     document.head.appendChild(style);
   }
@@ -338,7 +396,7 @@
         <div class="st-topbar">
           <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
             <select id="st-subj-select" class="st-select" style="width:auto; min-width:200px;">
-              ${state.subjects.map((s) => `<option value="${s.id}" ${s.id === subj?.id ? "selected" : ""}>${s.name}</option>`).join("")}
+              ${state.subjects.map((s) => `<option value="${s.id}" ${s.id === subj?.id ? "selected" : ""}>${escAttr(s.name)}</option>`).join("")}
             </select>
             <button id="st-add-subj" class="st-btn">+ Předmět</button>
             <button id="st-key-toggle" class="st-btn ${!hasKey ? "danger" : ""}" title="Nastavit Gemini API klíč">🔑 ${hasKey ? "Klíč OK" : "Nastavit klíč"}</button>
@@ -348,6 +406,7 @@
             <button data-tab="docs" class="st-btn ${state.subTab === "docs" ? "active" : ""}">Přednášky (PDF)</button>
             <button data-tab="cards" class="st-btn ${state.subTab === "cards" ? "active" : ""}">Kartičky (${state.cards.length})</button>
             <button data-tab="exam" class="st-btn ${state.subTab === "exam" ? "active" : ""}">Zkouškový režim</button>
+            <button data-tab="guide" class="st-btn ${state.subTab === "guide" ? "active" : ""}">💡 Nevím jak (Průvodce)</button>
           </div>
         </div>
 
@@ -356,11 +415,11 @@
             <div class="st-grid">
               <div>
                 <label style="font-size:12px;color:#94a3b8;">Gemini API klíč (uloží se jen v tomto zařízení)</label>
-                <input id="st-key-in" type="password" class="st-input" value="${getApiKey()}" placeholder="AIza...">
+                <input id="st-key-in" type="password" class="st-input" value="${escAttr(getApiKey())}" placeholder="AIza...">
               </div>
               <div>
                 <label style="font-size:12px;color:#94a3b8;">Model</label>
-                <input id="st-model-in" type="text" class="st-input" value="${getModel()}" placeholder="gemini-3.5-flash-lite">
+                <input id="st-model-in" type="text" class="st-input" value="${escAttr(getModel())}" placeholder="gemini-3.5-flash-lite">
               </div>
             </div>
             <div style="margin-top:10px;display:flex;gap:8px;justify-content:flex-end;">
@@ -413,6 +472,7 @@
     if (state.subTab === "docs") renderDocs(body);
     if (state.subTab === "cards") renderCards(body);
     if (state.subTab === "exam") renderExam(body);
+    if (state.subTab === "guide") renderGuide(body);
   }
 
   function renderDashboard(body) {
@@ -428,9 +488,12 @@
         <div class="st-card">
           <h3 style="margin-top:0">Nejslabší témata</h3>
           ${weak.length === 0 ? `<p style="color:#64748b;font-size:13px">Zatím nic. Nahraj PDF v záložce Přednášky.</p>` : weak.map((c) => `
-            <div style="display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid #1e293b;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;padding:8px 0;border-bottom:1px solid #1e293b;">
               <div><span style="font-size:11px;color:#818cf8;text-transform:uppercase">[${c.type}]</span> ${c.title} <small style="color:#64748b">(${Math.round(c.mastery_score)}%)</small></div>
-              <button class="st-btn" data-drill="${c.id}">Procvičit</button>
+              <div style="display:flex;gap:4px;">
+                <button class="st-btn" data-guide-c="${c.id}" title="Vysvětlit a provést krok za krokem">💡 Průvodce</button>
+                <button class="st-btn" data-drill="${c.id}">Procvičit</button>
+              </div>
             </div>`).join("")}
         </div>
         <div class="st-card">
@@ -444,6 +507,14 @@
     `;
     body.querySelectorAll("[data-drill]").forEach((b) => {
       b.onclick = () => { state.exam.conceptId = b.dataset.drill; state.exam.customTopic = ""; state.subTab = "exam"; render(); };
+    });
+    body.querySelectorAll("[data-guide-c]").forEach((b) => {
+      b.onclick = () => {
+        state.guide.conceptId = b.dataset.guideC;
+        state.guide.topic = "";
+        state.subTab = "guide";
+        render();
+      };
     });
     body.querySelector("#st-save-rules").onclick = async () => {
       const rules = body.querySelector("#st-rules-txt").value;
@@ -585,12 +656,12 @@ ${LATEX_RULE}`;
             <label style="font-size:12px;color:#94a3b8">Téma z přednášek</label>
             <select id="st-ex-concept" class="st-select">
               <option value="">Automaticky (nejslabší téma)</option>
-              ${state.concepts.map((c) => `<option value="${c.id}" ${String(c.id) === String(ex.conceptId) ? "selected" : ""}>[${c.type}] ${c.title}</option>`).join("")}
+              ${state.concepts.map((c) => `<option value="${c.id}" ${String(c.id) === String(ex.conceptId) ? "selected" : ""}>[${c.type}] ${escAttr(c.title)}</option>`).join("")}
             </select>
           </div>
           <div>
             <label style="font-size:12px;color:#94a3b8">Nebo vlastní téma</label>
-            <input id="st-ex-custom" class="st-input" value="${ex.customTopic}" placeholder="Např. Jordanův tvar, matice přechodu...">
+            <input id="st-ex-custom" class="st-input" value="${escAttr(ex.customTopic)}" placeholder="Např. Jordanův tvar, matice přechodu...">
           </div>
         </div>
         <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;">
@@ -614,7 +685,8 @@ ${LATEX_RULE}`;
         <div class="st-card">
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:8px;">
             <strong style="color:#818cf8;font-size:13px;">Téma: ${ex.question.conceptTitle}</strong>
-            <div style="display:flex;gap:8px;">
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <button id="st-ex-stuck" class="st-btn warn">💡 Nevím jak na to</button>
               ${ex.question.hints.length > ex.showHints ? `<button id="st-hint-btn" class="st-btn">Nápověda (${ex.showHints}/${ex.question.hints.length})</button>` : ""}
               <button id="st-sol-btn" class="st-btn">${ex.showSolution ? "Skrýt řešení" : "Ověřené řešení"}</button>
             </div>
@@ -722,6 +794,15 @@ Piš česky v Markdownu + LaTeXu. ${LATEX_RULE}`;
         renderMdMath(body.querySelector("#st-ex-hints"), ex.question.hints.slice(0, ex.showHints).map((h, i) => `**Nápověda ${i + 1}:** ${h}`).join("\n\n"));
       }
       if (ex.showSolution) renderMdMath(body.querySelector("#st-ex-vsol"), ex.question.verified_solution_latex);
+      body.querySelector("#st-ex-stuck").onclick = () => {
+        state.guide.conceptId = ex.question.conceptId ? String(ex.question.conceptId) : "";
+        state.guide.topic = ex.question.conceptId ? "" : ex.question.conceptTitle;
+        state.guide.stuckOn = `Nevím, jak spočítat tenhle typ úlohy (${ex.question.conceptTitle}).`;
+        state.guide.explanation = null;
+        state.guide.session = null;
+        state.subTab = "guide";
+        render();
+      };
       const hb = body.querySelector("#st-hint-btn");
       if (hb) hb.onclick = () => { ex.showHints += 1; render(); };
       body.querySelector("#st-sol-btn").onclick = () => { ex.showSolution = !ex.showSolution; render(); };
@@ -788,6 +869,327 @@ Piš česky, konkrétně, v Markdownu + LaTeXu. ${LATEX_RULE}`,
       renderMdMath(body.querySelector("#st-ev-form"), ev.formal_notation_feedback);
       renderMdMath(body.querySelector("#st-ev-sol"), ev.model_solution_latex);
       body.querySelector("#st-ex-next").onclick = () => runGenerate(true);
+    }
+  }
+
+  function renderGuide(body) {
+    const g = state.guide;
+    const resolveTopic = () => {
+      const c = g.conceptId ? state.concepts.find((x) => String(x.id) === String(g.conceptId)) : null;
+      return {
+        concept: c,
+        title: g.topic.trim() || c?.title || "",
+      };
+    };
+
+    body.innerHTML = `
+      <div class="st-card">
+        <h3 style="margin-top:0;margin-bottom:6px;">💡 Nevím, jak se to počítá — Vysvětlení & Interaktivní průvodce</h3>
+        <p style="font-size:12px;color:#94a3b8;margin-top:0;">
+          Ukáže postup na <strong>lehčím</strong> a pak <strong>složitějším</strong> příkladu a následně tě provede novým příkladem otázkami na podstatné kroky (žádné triviální dosazování).
+        </p>
+        <div class="st-grid" style="margin-bottom:10px;">
+          <div>
+            <label style="font-size:12px;color:#94a3b8">Téma z přednášek</label>
+            <select id="st-g-concept" class="st-select">
+              <option value="">-- Nebo napiš vlastní téma vedle --</option>
+              ${state.concepts.map((c) => `<option value="${c.id}" ${String(c.id) === String(g.conceptId) ? "selected" : ""}>[${c.type}] ${escAttr(c.title)}</option>`).join("")}
+            </select>
+          </div>
+          <div>
+            <label style="font-size:12px;color:#94a3b8">Vlastní téma</label>
+            <input id="st-g-topic" class="st-input" value="${escAttr(g.topic)}" placeholder="Např. Matice lineárního zobrazení, integrace per partes...">
+          </div>
+        </div>
+        <div style="margin-bottom:10px;">
+          <label style="font-size:12px;color:#94a3b8">Co přesně nechápeš / kde se zasekáváš? (volitelné — průvodce se bude ptát hlavně na tohle)</label>
+          <textarea id="st-g-stuck" class="st-textarea" rows="2" placeholder="Např. Nevím, proč se mění báze přes inverzní matici a jak sestavit soustavu pro vlastní vektory...">${g.stuckOn}</textarea>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;">
+          <button id="st-g-explain" class="st-btn primary">1. Vysvětlit (lehčí + složitější příklad)</button>
+          <button id="st-g-start" class="st-btn success">2. Rovnou spustit průvodce</button>
+        </div>
+      </div>
+
+      ${g.explanation ? `
+        <div class="st-card">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
+            <strong style="color:#818cf8;">Krok 1 · Princip a dva vzorové příklady</strong>
+            <div style="display:flex;gap:8px;">
+              <button id="st-g-toggle-ex" class="st-btn">${g.showExamples ? "Skrýt vzorové příklady" : "Zobrazit vzorové příklady"}</button>
+              <button id="st-g-start-2" class="st-btn success">▶ Provést novým příkladem</button>
+            </div>
+          </div>
+          ${g.showExamples ? `
+            <div class="st-card" style="background:#020617;">
+              <strong style="color:#a5b4fc;">Klíčový princip</strong>
+              <div id="st-g-core" class="st-math"></div>
+            </div>
+            <div class="st-card" style="background:#1c1917;border-color:#78350f;">
+              <strong style="color:#fcd34d;">Na čem se nejčastěji pohoří (tohle pak budeme trénovat)</strong>
+              <div id="st-g-pitfalls" class="st-math"></div>
+            </div>
+            <div class="st-grid">
+              <div class="st-card" style="background:#020617;border-color:#065f46;">
+                <strong style="color:#6ee7b7;">Lehčí příklad (čistá mechanika)</strong>
+                <div id="st-g-easy" class="st-math"></div>
+              </div>
+              <div class="st-card" style="background:#020617;border-color:#4338ca;">
+                <strong style="color:#818cf8;">Složitější příklad (zkoušková úroveň)</strong>
+                <div id="st-g-hard" class="st-math"></div>
+              </div>
+            </div>
+          ` : ""}
+        </div>
+      ` : ""}
+
+      ${g.session ? `
+        <div class="st-card" style="border-color:#10b981;">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
+            <strong style="color:#6ee7b7;">Krok 2 · Interaktivní průvodce</strong>
+            <div style="display:flex;gap:8px;">
+              <button id="st-g-new-prob" class="st-btn">↻ Jiný vedený příklad</button>
+              <button id="st-g-to-exam" class="st-btn primary">Zkusit ostrý příklad →</button>
+            </div>
+          </div>
+
+          <div class="st-card" style="background:#020617;">
+            <strong style="color:#94a3b8;font-size:12px;">ZADÁNÍ PŘÍKLADU</strong>
+            <div id="st-gs-prob" class="st-math"></div>
+          </div>
+
+          ${g.session.solutionSoFar ? `
+            <div class="st-card" style="background:#020617;border-color:#334155;">
+              <strong style="color:#a5b4fc;font-size:12px;">DOSAVADNÍ POSTUP ŘEŠENÍ</strong>
+              <div id="st-gs-sofar" class="st-math"></div>
+            </div>
+          ` : ""}
+
+          ${g.session.history.length > 0 ? `
+            <div style="margin-bottom:12px;">
+              ${g.session.history.map((h, idx) => `
+                <div class="st-step-item ${h.ok ? "ok" : "bad"}">
+                  <div style="font-size:11px;color:#94a3b8;margin-bottom:4px;">Krok ${idx + 1} · ${h.ok ? "✅ Správná úvaha" : "💡 Upřesnění"}</div>
+                  <div id="st-gs-hq-${idx}" class="st-math" style="font-size:13px;color:#cbd5e1;"></div>
+                  <div style="font-size:12px;color:#94a3b8;margin:4px 0;"><strong>Ty:</strong> ${escAttr(h.a)}</div>
+                  <div id="st-gs-hf-${idx}" class="st-math" style="font-size:13px;"></div>
+                </div>
+              `).join("")}
+            </div>
+          ` : ""}
+
+          ${g.session.isFinished ? `
+            <div class="st-alert info" style="border-color:#10b981;background:#052e16;color:#d1fae5;">
+              🎉 Příklad máš kompletně za sebou! Můžeš si dát další vedený příklad, nebo přejít na ostrý příklad ve Zkouškovém režimu.
+            </div>
+          ` : `
+            <div class="st-card" style="background:#0f172a;border-color:#6366f1;">
+              <div style="margin-bottom:6px;"><span class="st-badge">Testuje: ${escAttr(g.session.focusPoint || "Klíčový krok")}</span></div>
+              <div id="st-gs-curq" class="st-math" style="font-size:15px;margin-bottom:10px;"></div>
+              <textarea id="st-gs-reply" class="st-textarea" rows="3" placeholder="Napiš svou úvahu, vzorec nebo další krok (nemusíš řešit triviální počty)...">${g.replyText}</textarea>
+              <div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-top:10px;">
+                <button id="st-gs-idk" class="st-btn warn">Nevím tento krok — vysvětli a posuň dál</button>
+                <button id="st-gs-send" class="st-btn success">Odpovědět →</button>
+              </div>
+            </div>
+          `}
+        </div>
+      ` : ""}
+    `;
+
+    body.querySelector("#st-g-concept").onchange = (e) => { g.conceptId = e.target.value; if (e.target.value) g.topic = ""; };
+    body.querySelector("#st-g-topic").oninput = (e) => { g.topic = e.target.value; if (e.target.value.trim()) g.conceptId = ""; };
+    body.querySelector("#st-g-stuck").oninput = (e) => { g.stuckOn = e.target.value; };
+
+    const runExplain = async () => {
+      const { concept, title } = resolveTopic();
+      if (!title) {
+        state.errorMsg = "Vyber téma z přednášek nebo napiš vlastní téma.";
+        render();
+        return;
+      }
+      state.errorMsg = "";
+      state.busyMsg = "Připravuji vysvětlení na lehčím a složitějším příkladu...";
+      g.showExamples = true;
+      render();
+      try {
+        const prompt = `
+Jsi špičkový vysokoškolský lektor předmětu "${state.activeSubject.name}".
+Student nerozumí, jak se počítá / řeší téma: "${title}".
+Kontext z přednášky: ${concept?.content_latex || "(Vlastní téma)"}
+Co student konkrétně nechápe: ${g.stuckOn.trim() || "Celkový postup, kdy jakou metodu zvolit a na co si dát pozor."}
+Pravidla vyučujícího:
+${state.activeSubject.teacher_rules || ""}
+
+Vytvoř strukturované vysvětlení v češtině (Markdown + LaTeX):
+1. core_idea_latex: Stručně a k věci hlavní myšlenka / rozhodovací algoritmus (žádná vata).
+2. key_pitfalls: 3–4 konkrétní zlomová místa nebo časté chyby (včetně formálního zápisu vyučujícího).
+3. easy_example_latex: LEHČÍ vzorový příklad (zadání + kompletní postup krok za krokem s krátkým vysvětlením PROČ děláme každý klíčový krok).
+4. hard_example_latex: SLOŽITĚJŠÍ vzorový příklad (zápočtová/zkoušková úroveň, kde se objeví chyták nebo netriviální krok + kompletní postup).
+${LATEX_RULE}`;
+
+        g.explanation = await callGeminiDirect([{ text: prompt }], SCHEMAS.guide_explain, 0.3);
+      } catch (err) {
+        state.errorMsg = err.message;
+      }
+      state.busyMsg = "";
+      render();
+    };
+
+    const runStartGuide = async () => {
+      const { concept, title } = resolveTopic();
+      if (!title) {
+        state.errorMsg = "Vyber téma z přednášek nebo napiš vlastní téma.";
+        render();
+        return;
+      }
+      state.errorMsg = "";
+      state.busyMsg = "Vymýšlím vedený příklad a první strategickou otázku...";
+      g.replyText = "";
+      render();
+      try {
+        const prompt = `
+Jsi špičkový vysokoškolský tutor předmětu "${state.activeSubject.name}".
+Budeš studenta interaktivně provázet řešením jednoho NOVÉHO příkladu na téma: "${title}".
+Kontext: ${concept?.content_latex || "(Vlastní téma)"}
+S čím měl student problém: ${g.stuckOn.trim() || "Celkový postup a klíčové kroky."}
+Klíčové slabiny z vysvětlení: ${(g.explanation?.key_pitfalls || []).join(" | ")}
+Pravidla vyučujícího:
+${state.activeSubject.teacher_rules || ""}
+
+${GUIDE_NO_TRIVIAL_RULE}
+
+Vygeneruj:
+1. problem_latex: Nové, netriviální zadání (jiné než ve vzorových příkladech), s čistými čísly.
+2. focus_point: Krátký štítek (3–6 slov), jaký konkrétní klíčový koncept testuje první otázka.
+3. first_question_latex: První konkrétní otázka, která míří rovnou na hlavní rozhodnutí / nastavení postupu (např. jakou metodu/větu použít, jak zapsat matici/rovnici, jaký předpoklad ověřit).
+Piš česky v Markdownu + LaTeXu. ${LATEX_RULE}`;
+
+        const started = await callGeminiDirect([{ text: prompt }], SCHEMAS.guide_start, 0.55);
+        g.showExamples = false;
+        g.session = {
+          topicTitle: title,
+          conceptContent: concept?.content_latex || "",
+          problem: started.problem_latex,
+          solutionSoFar: "",
+          focusPoint: started.focus_point,
+          currentQuestion: started.first_question_latex,
+          isFinished: false,
+          history: [],
+        };
+      } catch (err) {
+        state.errorMsg = err.message;
+      }
+      state.busyMsg = "";
+      render();
+    };
+
+    const runStep = async (isIdk) => {
+      const sess = g.session;
+      if (!sess || sess.isFinished) return;
+      const userAnswer = isIdk ? "[Student klikl: Nevím tento krok — vysvětli mi ho a posuň nás dál]" : g.replyText.trim();
+      if (!userAnswer) {
+        state.errorMsg = "Napiš svou odpověď nebo klikni na 'Nevím tento krok'.";
+        render();
+        return;
+      }
+      state.errorMsg = "";
+      state.busyMsg = "Vyhodnocuji krok a připravuji další otázku...";
+      render();
+      try {
+        const histText = sess.history
+          .map((h, i) => `Krok ${i + 1}\nOtázka: ${h.q}\nOdpověď studenta: ${h.a}\nZpětná vazba: ${h.feedback}`)
+          .join("\n---\n");
+
+        const prompt = `
+Jsi interaktivní vysokoškolský tutor předmětu "${state.activeSubject.name}".
+Téma: "${sess.topicTitle}"
+Studentův problém: ${g.stuckOn.trim() || "Klíčové kroky postupu."}
+Pravidla vyučujícího:
+${state.activeSubject.teacher_rules || ""}
+
+Zadání příkladu:
+${sess.problem}
+
+Dosavadní sestavený postup:
+${sess.solutionSoFar || "(Zatím na začátku)"}
+
+Předchozí výměny:
+${histText || "(Žádné)"}
+
+Aktuální otázka pro studenta:
+${sess.currentQuestion}
+
+Odpověď studenta:
+${userAnswer}
+
+${GUIDE_NO_TRIVIAL_RULE}
+
+Úkol:
+1. is_correct: true pokud je studentova úvaha/krok správně (drobné nepřesnosti toleruj, ale chyby v metodě nebo porušení pravidel vyučujícího označ false). Pokud student klikl "Nevím", nastav false.
+2. feedback_latex: Krátká, jasná a přesná zpětná vazba. Pokud odpověděl špatně nebo klikl "Nevím", stručně vysvětli správný postup pro tento krok.
+3. solution_so_far_latex: Aktualizovaný čistý zápis řešení od začátku až po právě dokončený krok (rutinní aritmetiku rovnou dopočítej za studenta, ať se nezdržuje).
+4. is_finished: true, jakmile jsou všechny klíčové koncepční kroky příkladu vyřešené a v solution_so_far_latex je už kompletní finální výsledek (typicky po 3–5 podstatných krocích).
+5. focus_point & next_question_latex: Pokud is_finished je false, polož další otázku zaměřenou POUZE na další podstatný/těžký krok. Pokud is_finished je true, nech next_question_latex prázdný řetězec "".
+Piš česky v Markdownu + LaTeXu. ${LATEX_RULE}`;
+
+        const res = await callGeminiDirect([{ text: prompt }], SCHEMAS.guide_step, 0.25);
+        sess.history.push({
+          q: sess.currentQuestion,
+          a: isIdk ? "Nevím tento krok" : g.replyText.trim(),
+          ok: res.is_correct,
+          feedback: res.feedback_latex,
+        });
+        sess.solutionSoFar = res.solution_so_far_latex || sess.solutionSoFar;
+        sess.isFinished = Boolean(res.is_finished);
+        sess.focusPoint = res.focus_point || "";
+        sess.currentQuestion = res.next_question_latex || "";
+        g.replyText = "";
+      } catch (err) {
+        state.errorMsg = err.message;
+      }
+      state.busyMsg = "";
+      render();
+    };
+
+    body.querySelector("#st-g-explain").onclick = runExplain;
+    body.querySelector("#st-g-start").onclick = runStartGuide;
+
+    if (g.explanation) {
+      body.querySelector("#st-g-toggle-ex").onclick = () => { g.showExamples = !g.showExamples; render(); };
+      body.querySelector("#st-g-start-2").onclick = runStartGuide;
+      if (g.showExamples) {
+        renderMdMath(body.querySelector("#st-g-core"), g.explanation.core_idea_latex);
+        renderMdMath(body.querySelector("#st-g-pitfalls"), (g.explanation.key_pitfalls || []).map((x) => `- ${x}`).join("\n"));
+        renderMdMath(body.querySelector("#st-g-easy"), g.explanation.easy_example_latex);
+        renderMdMath(body.querySelector("#st-g-hard"), g.explanation.hard_example_latex);
+      }
+    }
+
+    if (g.session) {
+      renderMdMath(body.querySelector("#st-gs-prob"), g.session.problem);
+      if (g.session.solutionSoFar) renderMdMath(body.querySelector("#st-gs-sofar"), g.session.solutionSoFar);
+      g.session.history.forEach((h, idx) => {
+        renderMdMath(body.querySelector(`#st-gs-hq-${idx}`), h.q);
+        renderMdMath(body.querySelector(`#st-gs-hf-${idx}`), h.feedback);
+      });
+      body.querySelector("#st-g-new-prob").onclick = runStartGuide;
+      body.querySelector("#st-g-to-exam").onclick = () => {
+        state.exam.conceptId = g.conceptId;
+        state.exam.customTopic = g.conceptId ? "" : g.session.topicTitle;
+        state.subTab = "exam";
+        render();
+      };
+      if (!g.session.isFinished) {
+        renderMdMath(body.querySelector("#st-gs-curq"), g.session.currentQuestion);
+        const replyEl = body.querySelector("#st-gs-reply");
+        replyEl.oninput = (e) => { g.replyText = e.target.value; };
+        replyEl.onkeydown = (e) => {
+          if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); runStep(false); }
+        };
+        body.querySelector("#st-gs-send").onclick = () => runStep(false);
+        body.querySelector("#st-gs-idk").onclick = () => runStep(true);
+      }
     }
   }
 
