@@ -35,7 +35,7 @@
   ].join("\n");
 
   const LATEX_RULE =
-    "NIKDY nepoužívej příkaz \\textbackslash. Všechny LaTeX příkazy v JSONu korektně escapuj (např. \\in, \\mathbb{C}, \\mathbb{R}, \\frac{a}{b}) a česká slova nepiš dovnitř $...$ bez \\text{...}.";
+    "KAŽDÝ matematický výraz, vzorec i proměnnou VŽDY obal do $...$ (v textu) nebo $$...$$ (na samostatný řádek). NIKDY nepiš holé LaTeX příkazy (jako \\sum, \\frac, \\lim, \\int) bez dolarů! NIKDY nepoužívej \\textbackslash ani \\(...\\) / \\[...\\]. České texty nepiš dovnitř $...$ bez \\text{...}.";
 
   const GUIDE_NO_TRIVIAL_RULE =
     "PŘÍSNÝ ZÁKAZ TRIVIÁLNÍCH OTÁZEK: NIKDY se neptej na banální aritmetiku, sčítání/násobení čísel ani mechanické dosazování (jako 'kolik je a + a pro a = 2'). Rutinní numerické výpočty a úpravy za studenta klidně rovnou dopočítej a zobraz v průběžném řešení. Ptej se VÝHRADNĚ na to, v čem student tápal: výběr správné metody nebo věty a proč, ověření předpokladů, sestavení matice/rovnice, strukturu důkazu, klíčový trik v dalším kroku nebo formální zápis.";
@@ -214,15 +214,49 @@
       .replace(/\r(ight|ho|angle|ceil|floor)/g, "\\r$1");
   }
 
+  function wrapBareLatex(text) {
+    let s = text
+      .replace(/\\\[([\s\S]*?)\\\]/g, (_, m) => `$$${m}$$`)
+      .replace(/\\\(([\s\S]*?)\\\)/g, (_, m) => `$${m}$`);
+
+    if (!s.includes("$") && /\\(sum|frac|int|lim|prod|sqrt|left|right|infty|mathbb|begin|cdot|times|leq|geq|neq|to|alpha|beta|gamma|lambda|vec|hat|overline)/.test(s)) {
+      const trimmed = s.trim();
+      if (/^\\[a-zA-Z]+/.test(trimmed) && !/[ěščřžýáíéúůďťňĚŠČŘŽÝÁÍÉÚŮĎŤŇ]/.test(trimmed)) {
+        return `$$${trimmed}$$`;
+      }
+      s = s.replace(
+        /(\\(?:sum|int|lim|prod|frac|sqrt|left|mathbb|vec|hat|overline)(?:[^\n,;.?!]|\\[a-zA-Z]+|\{[^}]*\})*)/g,
+        (m) => `$${m.trim()}$`
+      );
+    }
+    return s;
+  }
+
   function renderMdMath(el, markdownText) {
     if (!el) return;
-    const clean = sanitizeLatex(markdownText || "");
-    el.innerHTML = window.marked ? window.marked.parse(clean) : clean.replace(/\n/g, "<br>");
+    const clean = wrapBareLatex(sanitizeLatex(markdownText || ""));
+
+    const mathBlocks = [];
+    const protectedText = clean.replace(/(\$\$[\s\S]*?\$\$|\$[^\n$]+?\$)/g, (match) => {
+      const idx = mathBlocks.length;
+      mathBlocks.push(match);
+      return `@@MATH_BLOCK_${idx}@@`;
+    });
+
+    let html = window.marked
+      ? window.marked.parse(protectedText)
+      : protectedText.replace(/\n/g, "<br>");
+
+    html = html.replace(/@@MATH_BLOCK_(\d+)@@/g, (_, i) => mathBlocks[Number(i)]);
+    el.innerHTML = html;
+
     if (window.renderMathInElement) {
       window.renderMathInElement(el, {
         delimiters: [
           { left: "$$", right: "$$", display: true },
           { left: "$", right: "$", display: false },
+          { left: "\\[", right: "\\]", display: true },
+          { left: "\\(", right: "\\)", display: false },
         ],
         throwOnError: false,
       });
