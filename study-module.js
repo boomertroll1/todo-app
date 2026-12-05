@@ -35,7 +35,7 @@
   ].join("\n");
 
   const LATEX_RULE =
-    "KAŽDÝ matematický výraz, vzorec i proměnnou VŽDY obal do $...$ (v textu) nebo $$...$$ (na samostatný řádek). NIKDY nepiš holé LaTeX příkazy (jako \\sum, \\frac, \\lim, \\int) bez dolarů! NIKDY nepoužívej \\textbackslash ani \\(...\\) / \\[...\\]. České texty nepiš dovnitř $...$ bez \\text{...}.";
+    "KAŽDÝ matematický výraz, vzorec i proměnnou VŽDY obal do $...$ (v textu) nebo $$...$$ (na samostatný řádek). Používej normální jednoduché zpětné lomítko pro LaTeX příkazy (\\sum, \\frac, \\lim, \\to, \\infty), NIKDY je nedvojitě neescapuj na \\\\sum nebo \\\\frac (dvojité \\\\ používej jen pro nový řádek v maticích). NIKDY nepoužívej \\textbackslash. České texty nepiš dovnitř $...$ bez \\text{...}.";
 
   const GUIDE_NO_TRIVIAL_RULE =
     "PŘÍSNÝ ZÁKAZ TRIVIÁLNÍCH OTÁZEK: NIKDY se neptej na banální aritmetiku, sčítání/násobení čísel ani mechanické dosazování (jako 'kolik je a + a pro a = 2'). Rutinní numerické výpočty a úpravy za studenta klidně rovnou dopočítej a zobraz v průběžném řešení. Ptej se VÝHRADNĚ na to, v čem student tápal: výběr správné metody nebo věty a proč, ověření předpokladů, sestavení matice/rovnice, strukturu důkazu, klíčový trik v dalším kroku nebo formální zápis.";
@@ -188,6 +188,42 @@
   function getModel() {
     return (localStorage.getItem(LS_MODEL) || DEFAULT_MODEL).trim();
   }
+
+  const LS_RECENT = "study_recent_problems_v1";
+
+  function getRecentProblems(topic) {
+    try {
+      const map = JSON.parse(localStorage.getItem(LS_RECENT) || "{}");
+      const key = `${state.activeSubject?.id || 0}:${(topic || "").trim().toLowerCase()}`;
+      return Array.isArray(map[key]) ? map[key] : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function addRecentProblem(topic, text) {
+    if (!text) return;
+    try {
+      const map = JSON.parse(localStorage.getItem(LS_RECENT) || "{}");
+      const key = `${state.activeSubject?.id || 0}:${(topic || "").trim().toLowerCase()}`;
+      const list = Array.isArray(map[key]) ? map[key] : [];
+      list.push(text.slice(0, 350));
+      map[key] = list.slice(-12);
+      localStorage.setItem(LS_RECENT, JSON.stringify(map));
+    } catch {}
+  }
+
+  const VARIETY_HINTS = [
+    "Použij jinou třídu funkcí než v předchozích příkladech (např. racionální lomenou funkci, odmocninu nebo logaritmus).",
+    "Zvol výraz s exponenciálou, faktoriálem nebo kombinací mocnin (ne jen variaci na stejný zlomek).",
+    "Použij alternující nebo goniometrický člen (např. (-1)^n, cos(n\\pi), sin, arctg), pokud se na téma hodí.",
+    "Zvol příklad, kde je potřeba jiný algebraický trik (např. úprava mocniny, podíl polynomů různých stupňů nebo parametr).",
+  ];
+
+  function pickVarietyHint() {
+    return VARIETY_HINTS[Math.floor(Math.random() * VARIETY_HINTS.length)];
+  }
+
   function escAttr(str) {
     return String(str || "")
       .replace(/&/g, "&amp;")
@@ -207,6 +243,7 @@
     return String(text)
       .replace(/\\?textbackslash\s*/g, "\\")
       .replace(/\t?extbackslash\s*/g, "\\")
+      .replace(/\\{2,}([a-zA-Z]{2,}|[,;:!{}|%])/g, "\\$1")
       .replace(/\\mathbb([A-Z])/g, "\\mathbb{$1}")
       .replace(/\t(ext|imes|o\b|heta|au|an|op|riangle|ilde)/g, "\\t$1")
       .replace(/\f(rac|orall|lat)/g, "\\f$1")
@@ -942,7 +979,7 @@ ${LATEX_RULE}`;
       ex.answerText = "";
       ex.showHints = 0;
       ex.showSolution = false;
-      if (!isNext) { ex.prevQuestions = []; ex.solvedCount = 0; }
+      if (!isNext) { ex.solvedCount = 0; }
       render();
       try {
         let concept = null;
@@ -958,7 +995,7 @@ ${LATEX_RULE}`;
           theory: "TYP ZADÁNÍ: JEN TEORIE (přesná definice, věta s předpoklady, krátký důkaz nebo rozhodni/dokaž).",
           mixed: "TYP ZADÁNÍ: KOMBINACE (a) krátká teoretická část, b) navazující konkrétní výpočetní příklad).",
         };
-        const prev = ex.prevQuestions.slice(-6).join("\n---\n");
+        const prev = getRecentProblems(title).join("\n---\n");
         const styleCtx = ex.useTeacherStyle ? buildTeacherStyleContext() : "";
         const prompt = `
 Jsi přísný vysokoškolský cvičící předmětu "${state.activeSubject.name}".
@@ -970,11 +1007,13 @@ Pravidla vyučujícího:
 ${state.activeSubject.teacher_rules || ""}
 ${styleCtx ? `\n${styleCtx}\n` : ""}
 ${prev ? `Dříve zadané příklady (NEOPAKUJ):\n${prev}` : ""}
+${prev ? `Dříve zadané příklady (PŘÍSNĚ ZAKÁZÁNO opakovat nebo jen změnit čísla/koeficienty ve stejném vzorci! Vymysli strukturálně úplně jiný příklad):\n${prev}` : ""}
+Diverzita zadání: ${pickVarietyHint()}
 
 V poli verified_solution_latex příklad pečlivě vyřeš krok po kroku a proveď kontrolu výsledku.
 Piš česky v Markdownu + LaTeXu. ${LATEX_RULE}`;
 
-        const q = await callGeminiDirect([{ text: prompt }], SCHEMAS.generate_exam, 0.7);
+        const q = await callGeminiDirect([{ text: prompt }], SCHEMAS.generate_exam, 0.85);
         ex.question = { ...q, conceptId: concept?.id || null, conceptTitle: title };
         ex.prevQuestions = [...ex.prevQuestions.slice(-5), q.question_latex];
       } catch (err) {
@@ -1248,6 +1287,7 @@ ${LATEX_RULE}`;
       g.replyText = "";
       render();
       try {
+        const prev = getRecentProblems(title).join("\n---\n");
         const prompt = `
 Jsi špičkový vysokoškolský tutor předmětu "${state.activeSubject.name}".
 Budeš studenta interaktivně provázet řešením jednoho NOVÉHO příkladu na téma: "${title}".
@@ -1256,6 +1296,8 @@ S čím měl student problém: ${g.stuckOn.trim() || "Celkový postup a klíčov
 Klíčové slabiny z vysvětlení: ${(g.explanation?.key_pitfalls || []).join(" | ")}
 Pravidla vyučujícího:
 ${state.activeSubject.teacher_rules || ""}
+${prev ? `Dříve zadané příklady (NEOPAKUJ ani neměň jen čísla ve stejném vzorci — zvol jinou strukturu výrazu):\n${prev}` : ""}
+Diverzita zadání: ${pickVarietyHint()}
 
 ${GUIDE_NO_TRIVIAL_RULE}
 
@@ -1265,7 +1307,7 @@ Vygeneruj:
 3. first_question_latex: První konkrétní otázka, která míří rovnou na hlavní rozhodnutí / nastavení postupu (např. jakou metodu/větu použít, jak zapsat matici/rovnici, jaký předpoklad ověřit).
 Piš česky v Markdownu + LaTeXu. ${LATEX_RULE}`;
 
-        const started = await callGeminiDirect([{ text: prompt }], SCHEMAS.guide_start, 0.55);
+        const started = await callGeminiDirect([{ text: prompt }], SCHEMAS.guide_start, 0.8);
         g.showExamples = false;
         g.session = {
           topicTitle: title,
