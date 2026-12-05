@@ -36,7 +36,7 @@
   ].join("\n");
 
   const LATEX_RULE =
-    "KAŽDÝ matematický výraz, vzorec i proměnnou VŽDY obal do $...$ (v textu) nebo $$...$$ (na samostatný řádek). Používej normální jednoduché zpětné lomítko pro LaTeX příkazy (\\sum, \\frac, \\lim, \\to, \\infty), NIKDY je nedvojitě neescapuj na \\\\sum nebo \\\\frac (dvojité \\\\ používej jen pro nový řádek v maticích). NIKDY nepoužívej \\textbackslash ani \\(...\\) / \\[...\\]. České texty nepiš dovnitř $...$ bez \\text{...}.";
+    "Český text a vysvětlení piš VŽDY jako normální Markdown MIMO dolary (NIKDY nedávej celé řešení ani české věty do jednoho $...$ s \\text{...} a \\\\). Do $...$ (v textu) nebo $$...$$ (samostatný řádek) dávej JEN samotné matematické výrazy. Používej jednoduché zpětné lomítko (\\sum, \\frac, \\lim, \\to, \\infty), NIKDY nedvojitě neescapuj na \\\\sum ani nepoužívej \\textbackslash.";
 
   const GUIDE_NO_TRIVIAL_RULE =
     "PŘÍSNÝ ZÁKAZ TRIVIÁLNÍCH OTÁZEK: NIKDY se neptej na banální aritmetiku, sčítání/násobení čísel ani mechanické dosazování (jako 'kolik je a + a pro a = 2'). Rutinní numerické výpočty a úpravy za studenta klidně rovnou dopočítej a zobraz v průběžném řešení. Ptej se VÝHRADNĚ na to, v čem student tápal: výběr správné metody nebo věty a proč, ověření předpokladů, sestavení matice/rovnice, strukturu důkazu, klíčový trik v dalším kroku nebo formální zápis.";
@@ -282,7 +282,15 @@
   function wrapBareLatex(text) {
     let s = text
       .replace(/\\\[([\s\S]*?)\\\]/g, (_, m) => `$$${m}$$`)
-      .replace(/\\\(([\s\S]*?)\\\)/g, (_, m) => `$${m}$`);
+      .replace(/\\\(([\s\S]*?)\\\)/g, (_, m) => `$${m}$`)
+      .replace(/\\text\{([^{}]*)\$([^{}]*)\}/g, "\\text{$1$2}$");
+
+    s = s.replace(/(?<!\$)\$(?!\$)([\s\S]+?)(?<!\$)\$(?!\$)/g, (full, inner) => {
+      if (/\\\\/.test(inner) || (/\n/.test(inner) && /\\[a-zA-Z]+/.test(inner))) {
+        return `\n$$\n${inner.trim()}\n$$\n`;
+      }
+      return full;
+    });
 
     if (
       !s.includes("$") &&
