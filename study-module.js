@@ -279,12 +279,22 @@
       .replace(/\r(ight|ho|angle|ceil|floor)/g, "\\r$1");
   }
 
-  function wrapBareLatex(text) {
-    let s = text
+  function fixMathDelimiters(text) {
+    let s = sanitizeLatex(text || "")
       .replace(/\\\[([\s\S]*?)\\\]/g, (_, m) => `$$${m}$$`)
       .replace(/\\\(([\s\S]*?)\\\)/g, (_, m) => `$${m}$`)
       .replace(/\\text\{([^{}]*)\$([^{}]*)\}/g, "\\text{$1$2}$");
 
+    // 1. Odhalí český text chycený mezi rozbité dolary a vrátí ho zpět do normálního textu
+    s = s.replace(/(?<!\$)\$(?!\$)([^\n$]+?)(?<!\$)\$(?!\$)/g, (full, inner) => {
+      const withoutTextCmd = inner.replace(/\\text\{[^{}]*\}/g, "");
+      const hasCzech = /[ěščřžýáíéúůďťňĚŠČŘŽÝÁÍÉÚŮĎŤŇ]/.test(withoutTextCmd);
+      const hasProse = /[a-zA-Zěščřžýáíéúůďťň]{3,}\s+[a-zA-Zěščřžýáíéúůďťň]{3,}\s+[a-zA-Zěščřžýáíéúůďťň]{3,}/.test(withoutTextCmd);
+      if (hasCzech || hasProse) return ` ${inner.trim()} `;
+      return full;
+    });
+
+    // 2. Víceřádkové postupy v jednoduchých dolarech převeď na $$...$$
     s = s.replace(/(?<!\$)\$(?!\$)([\s\S]+?)(?<!\$)\$(?!\$)/g, (full, inner) => {
       if (/\\\\/.test(inner) || (/\n/.test(inner) && /\\[a-zA-Z]+/.test(inner))) {
         return `\n$$\n${inner.trim()}\n$$\n`;
@@ -292,38 +302,40 @@
       return full;
     });
 
-    if (
-      !s.includes("$") &&
-      /\\(sum|frac|int|lim|prod|sqrt|left|right|infty|mathbb|begin|cdot|times|leq|geq|neq|to|alpha|beta|gamma|lambda|vec|hat|overline)/.test(s)
-    ) {
-      const trimmed = s.trim();
-      if (/^\\[a-zA-Z]+/.test(trimmed) && !/[ěščřžýáíéúůďťňĚŠČŘŽÝÁÍÉÚŮĎŤŇ]/.test(trimmed)) {
-        return `$$${trimmed}$$`;
-      }
-      s = s.replace(
-        /(\\(?:sum|int|lim|prod|frac|sqrt|left|mathbb|vec|hat|overline)(?:[^\n,;.?!]|\\[a-zA-Z]+|\{[^}]*\})*)/g,
-        (m) => `$${m.trim()}$`
-      );
-    }
-    return s;
+    // 3. Schová validní matematiku (bez podtržítek, aby je marked nezničil)
+    const saved = [];
+    s = s.replace(/(\$\$[\s\S]*?\$\$|\$[^\n$]+?\$)/g, (m) => {
+      const id = saved.length;
+      saved.push(m);
+      return `KXSAVED${id}END`;
+    });
+
+    // 4. Smaže osiřelé liché dolary a zabalí zbylý holý LaTeX
+    s = s.replace(/\$/g, "");
+    s = s.replace(
+      /(?:[a-zA-Z0-9|_(]+\s*[=<>]\s*)?\\(?:sum|int|lim|prod|frac|sqrt|left|mathbb|vec|hat|overline|neq|leq|geq|le|ge|to|infty|cdot|times)(?:[^{}\n,;.?!]*|\{(?:[^{}]|\{[^{}]*\})*\})*(?=\s|[.,;!?)]|$)/g,
+      (m) => `$${m.trim()}$`
+    );
+
+    return s.replace(/KXSAVED(\d+)END/g, (_, i) => saved[Number(i)] || "");
   }
 
   function renderMdMath(el, markdownText) {
     if (!el) return;
-    const clean = wrapBareLatex(sanitizeLatex(markdownText || ""));
+    const clean = fixMathDelimiters(markdownText);
 
     const mathBlocks = [];
     const protectedText = clean.replace(/(\$\$[\s\S]*?\$\$|\$[^\n$]+?\$)/g, (match) => {
       const idx = mathBlocks.length;
       mathBlocks.push(match);
-      return `@@MATH_BLOCK_${idx}@@`;
+      return `KXMATH${idx}END`;
     });
 
     let html = window.marked
       ? window.marked.parse(protectedText)
       : protectedText.replace(/\n/g, "<br>");
 
-    html = html.replace(/@@MATH_BLOCK_(\d+)@@/g, (_, i) => mathBlocks[Number(i)]);
+    html = html.replace(/KXMATH(\d+)END/g, (_, i) => mathBlocks[Number(i)] || "");
     el.innerHTML = html;
 
     if (window.renderMathInElement) {
