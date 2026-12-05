@@ -1,8 +1,29 @@
-// study-module.js (100% klientská verze pro GitHub Pages + Supabase + přímé Gemini API + Interaktivní Průvodce)
+// study-module.js (GitHub Pages + Supabase + přímé Gemini API + Průvodce + Přednášky / Příklady / Testy)
 (function () {
   const LS_KEY = "study_gemini_api_key";
   const LS_MODEL = "study_gemini_model";
   const DEFAULT_MODEL = "gemini-3.5-flash-lite";
+
+  const DOC_TYPES = {
+    lecture: {
+      label: "📘 Přednášky",
+      short: "Přednáška",
+      desc: "Teorie, definice, věty a důkazy → čistý přepis + koncepty + kartičky.",
+      btn: "Nahrát přednášku (PDF / foto)",
+    },
+    exercises: {
+      label: "📝 Příklady / Cvičení",
+      short: "Příklady",
+      desc: "Sbírky, cvičení a řešené příklady → čistý přepis zadání/postupů + klíčové metody.",
+      btn: "Nahrát příklady (PDF / foto)",
+    },
+    exam: {
+      label: "🎯 Testy od vyučujícího",
+      short: "Test",
+      desc: "Staré zápočty a zkoušky → přepis testu + analýza stylu a chytáků (použije se ve Zkouškovém režimu).",
+      btn: "Nahrát test (PDF / foto)",
+    },
+  };
 
   const DEFAULT_LAA_RULES = [
     "1. Nepoužívat šipku (→) mezi polynomem/maticí a souřadnicovým vektorem – vždy zavést standardní bázi a použít souřadnicové značení (\\hat{x} nebo [x]_B).",
@@ -20,7 +41,7 @@
     "PŘÍSNÝ ZÁKAZ TRIVIÁLNÍCH OTÁZEK: NIKDY se neptej na banální aritmetiku, sčítání/násobení čísel ani mechanické dosazování (jako 'kolik je a + a pro a = 2'). Rutinní numerické výpočty a úpravy za studenta klidně rovnou dopočítej a zobraz v průběžném řešení. Ptej se VÝHRADNĚ na to, v čem student tápal: výběr správné metody nebo věty a proč, ověření předpokladů, sestavení matice/rovnice, strukturu důkazu, klíčový trik v dalším kroku nebo formální zápis.";
 
   const SCHEMAS = {
-    ingest_pdf: {
+    ingest_doc: {
       type: "OBJECT",
       properties: {
         clean_markdown: { type: "STRING" },
@@ -124,9 +145,10 @@
     subjects: [],
     activeSubject: null,
     subTab: "dashboard",
+    docCategory: "lecture", // "lecture" | "exercises" | "exam"
     showKeyBox: false,
     docs: [],
-    activeDoc: null,
+    activeDocByCat: { lecture: null, exercises: null, exam: null },
     concepts: [],
     cards: [],
     cardIdx: 0,
@@ -137,6 +159,7 @@
       customTopic: "",
       difficulty: "medium",
       mode: "mixed",
+      useTeacherStyle: true,
       question: null,
       prevQuestions: [],
       solvedCount: 0,
@@ -152,7 +175,7 @@
       stuckOn: "",
       explanation: null,
       showExamples: true,
-      session: null, // { problem, solutionSoFar, currentQuestion, focusPoint, isFinished, history: [{q, a, ok, feedback}] }
+      session: null,
       replyText: "",
     },
     busyMsg: "",
@@ -171,6 +194,12 @@
       .replace(/"/g, "&quot;")
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;");
+  }
+  function getDocType(doc) {
+    return DOC_TYPES[doc?.doc_type] ? doc.doc_type : "lecture";
+  }
+  function docsByType(type) {
+    return state.docs.filter((d) => getDocType(d) === type);
   }
 
   function sanitizeLatex(text) {
@@ -346,11 +375,33 @@
     state.cardIdx = 0;
     state.cardFlipped = false;
 
-    if (state.docs.length > 0 && (!state.activeDoc || !state.docs.find((d) => d.id === state.activeDoc.id))) {
-      state.activeDoc = state.docs[0];
-    } else if (state.docs.length === 0) {
-      state.activeDoc = null;
+    ["lecture", "exercises", "exam"].forEach((cat) => {
+      const list = docsByType(cat);
+      const cur = state.activeDocByCat[cat];
+      if (list.length === 0) state.activeDocByCat[cat] = null;
+      else if (!cur || !list.find((d) => d.id === cur.id)) state.activeDocByCat[cat] = list[0];
+    });
+  }
+
+  function buildTeacherStyleContext() {
+    const exams = docsByType("exam");
+    const exercises = docsByType("exercises");
+    const chunks = [];
+    if (exams.length > 0) {
+      const excerpt = exams
+        .slice(0, 2)
+        .map((d) => `[TEST: ${d.filename}]\n${(d.clean_markdown || "").slice(0, 2200)}`)
+        .join("\n\n");
+      chunks.push(`REÁLNÉ TESTY OD VYUČUJÍCÍHO (přizpůsob tomu styl zadání, formulace a obtížnost):\n${excerpt}`);
     }
+    if (exercises.length > 0) {
+      const excerpt = exercises
+        .slice(0, 2)
+        .map((d) => `[PŘÍKLADY: ${d.filename}]\n${(d.clean_markdown || "").slice(0, 1600)}`)
+        .join("\n\n");
+      chunks.push(`PŘÍKLADY ZE CVIČENÍ (inspiruj se typy úloh):\n${excerpt}`);
+    }
+    return chunks.join("\n\n");
   }
 
   function injectStyles() {
@@ -383,6 +434,7 @@
       .st-step-item.ok { border-left-color: #10b981; }
       .st-step-item.bad { border-left-color: #f59e0b; }
       .st-badge { display: inline-block; font-size: 11px; padding: 2px 8px; border-radius: 999px; background: #1e1b4b; color: #a5b4fc; border: 1px solid #4338ca; }
+      .st-cat-bar { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
     `;
     document.head.appendChild(style);
   }
@@ -403,7 +455,7 @@
           </div>
           <div class="st-tabs">
             <button data-tab="dashboard" class="st-btn ${state.subTab === "dashboard" ? "active" : ""}">Přehled</button>
-            <button data-tab="docs" class="st-btn ${state.subTab === "docs" ? "active" : ""}">Přednášky (PDF)</button>
+            <button data-tab="docs" class="st-btn ${state.subTab === "docs" ? "active" : ""}">Materiály (${state.docs.length})</button>
             <button data-tab="cards" class="st-btn ${state.subTab === "cards" ? "active" : ""}">Kartičky (${state.cards.length})</button>
             <button data-tab="exam" class="st-btn ${state.subTab === "exam" ? "active" : ""}">Zkouškový režim</button>
             <button data-tab="guide" class="st-btn ${state.subTab === "guide" ? "active" : ""}">💡 Nevím jak (Průvodce)</button>
@@ -478,16 +530,22 @@
   function renderDashboard(body) {
     const subj = state.activeSubject;
     const weak = state.concepts.slice(0, 6);
+    const nLec = docsByType("lecture").length;
+    const nEx = docsByType("exercises").length;
+    const nExam = docsByType("exam").length;
     body.innerHTML = `
       <div class="st-grid" style="margin-bottom:12px;">
-        <div class="st-card"><div style="font-size:12px;color:#94a3b8">Přednášky</div><div style="font-size:24px;font-weight:700">${state.docs.length}</div></div>
-        <div class="st-card"><div style="font-size:12px;color:#94a3b8">Koncepty</div><div style="font-size:24px;font-weight:700">${state.concepts.length}</div></div>
+        <div class="st-card">
+          <div style="font-size:12px;color:#94a3b8">Materiály</div>
+          <div style="font-size:14px;font-weight:600;margin-top:4px;">📘 ${nLec} přednášek · 📝 ${nEx} příkladů · 🎯 ${nExam} testů</div>
+        </div>
+        <div class="st-card"><div style="font-size:12px;color:#94a3b8">Koncepty & Metody</div><div style="font-size:24px;font-weight:700">${state.concepts.length}</div></div>
         <div class="st-card"><div style="font-size:12px;color:#94a3b8">Kartičky k opakování</div><div style="font-size:24px;font-weight:700;color:#818cf8">${state.cards.length}</div></div>
       </div>
       <div class="st-grid">
         <div class="st-card">
           <h3 style="margin-top:0">Nejslabší témata</h3>
-          ${weak.length === 0 ? `<p style="color:#64748b;font-size:13px">Zatím nic. Nahraj PDF v záložce Přednášky.</p>` : weak.map((c) => `
+          ${weak.length === 0 ? `<p style="color:#64748b;font-size:13px">Zatím nic. Nahraj přednášku, příklady nebo test v záložce Materiály.</p>` : weak.map((c) => `
             <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;padding:8px 0;border-bottom:1px solid #1e293b;">
               <div><span style="font-size:11px;color:#818cf8;text-transform:uppercase">[${c.type}]</span> ${c.title} <small style="color:#64748b">(${Math.round(c.mastery_score)}%)</small></div>
               <div style="display:flex;gap:4px;">
@@ -526,50 +584,141 @@
   }
 
   function renderDocs(body) {
-    body.innerHTML = `
-      <div class="st-card" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
-        <div><strong>Přednášky & Čistá čtečka</strong><div style="font-size:12px;color:#94a3b8">PDF se přepíše do čistého Markdownu + LaTeXu a vygeneruje kartičky</div></div>
-        <label class="st-btn primary">Nahrát PDF přednášku <input id="st-pdf-in" type="file" accept=".pdf" style="display:none"></label>
-      </div>
-      <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px;">
-        ${state.docs.map((d) => `<button class="st-btn ${state.activeDoc?.id === d.id ? "active" : ""}" data-doc="${d.id}">${d.filename}</button>`).join("")}
-      </div>
-      ${state.activeDoc ? `<div class="st-card"><div id="st-doc-md" class="st-math"></div></div>` : `<div class="st-card" style="color:#64748b">Zatím není nahraná žádná přednáška.</div>`}
-    `;
-    if (state.activeDoc) renderMdMath(body.querySelector("#st-doc-md"), state.activeDoc.clean_markdown);
+    const cat = state.docCategory;
+    const meta = DOC_TYPES[cat];
+    const list = docsByType(cat);
+    const activeDoc = state.activeDocByCat[cat];
 
-    body.querySelectorAll("[data-doc]").forEach((b) => {
-      b.onclick = () => { state.activeDoc = state.docs.find((d) => d.id === Number(b.dataset.doc)); render(); };
+    body.innerHTML = `
+      <div class="st-cat-bar">
+        ${Object.entries(DOC_TYPES).map(([key, info]) => {
+          const cnt = docsByType(key).length;
+          return `<button class="st-btn ${cat === key ? "active" : ""}" data-doc-cat="${key}">${info.label} (${cnt})</button>`;
+        }).join("")}
+      </div>
+
+      <div class="st-card" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
+        <div>
+          <strong>${meta.label}</strong>
+          <div style="font-size:12px;color:#94a3b8">${meta.desc}</div>
+        </div>
+        <label class="st-btn primary">
+          ${meta.btn}
+          <input id="st-doc-in" type="file" accept=".pdf,image/*" multiple style="display:none">
+        </label>
+      </div>
+
+      <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px;">
+        ${list.map((d) => `<button class="st-btn ${activeDoc?.id === d.id ? "active" : ""}" data-doc="${d.id}">${escAttr(d.filename)}</button>`).join("")}
+      </div>
+
+      ${activeDoc ? `
+        <div class="st-card">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;padding-bottom:8px;border-bottom:1px solid #1e293b;">
+            <strong style="color:#a5b4fc;">${escAttr(activeDoc.filename)}</strong>
+            <button id="st-del-doc" class="st-btn danger" style="padding:4px 10px;font-size:12px;">Smazat dokument</button>
+          </div>
+          <div id="st-doc-md" class="st-math"></div>
+        </div>
+      ` : `<div class="st-card" style="color:#64748b">V sekci <strong>${meta.label}</strong> zatím nemáš žádný nahraný soubor.</div>`}
+    `;
+
+    if (activeDoc) {
+      renderMdMath(body.querySelector("#st-doc-md"), activeDoc.clean_markdown);
+      body.querySelector("#st-del-doc").onclick = async () => {
+        if (!confirm(`Smazat "${activeDoc.filename}" a z něj vytažené koncepty?`)) return;
+        const { error } = await sb.from("study_documents").delete().eq("id", activeDoc.id);
+        if (error) state.errorMsg = error.message;
+        else {
+          await loadSubjectData();
+          window.appShowToast?.("Dokument smazán.");
+        }
+        render();
+      };
+    }
+
+    body.querySelectorAll("[data-doc-cat]").forEach((b) => {
+      b.onclick = () => { state.docCategory = b.dataset.docCat; render(); };
     });
 
-    body.querySelector("#st-pdf-in").onchange = async (e) => {
-      const file = e.target.files?.[0];
-      if (!file) return;
+    body.querySelectorAll("[data-doc]").forEach((b) => {
+      b.onclick = () => {
+        state.activeDocByCat[cat] = list.find((d) => d.id === Number(b.dataset.doc));
+        render();
+      };
+    });
+
+    body.querySelector("#st-doc-in").onchange = async (e) => {
+      const files = Array.from(e.target.files || []);
+      if (files.length === 0) return;
       state.errorMsg = "";
-      state.busyMsg = "Analyzuji PDF přes Gemini API...";
+      state.busyMsg = `Zpracovávám (${meta.short}) přes Gemini API...`;
       render();
+
       try {
-        const pdfBase64 = await fileToBase64(file);
+        const parts = [];
+        const isPdf = files.length === 1 && (files[0].type === "application/pdf" || files[0].name.toLowerCase().endsWith(".pdf"));
+        const displayName = files.length === 1 ? files[0].name : `${meta.short}: ${files[0].name} (+${files.length - 1})`;
+
+        if (isPdf) {
+          const pdfBase64 = await fileToBase64(files[0]);
+          parts.push({ inline_data: { mime_type: "application/pdf", data: pdfBase64 } });
+        } else {
+          for (let i = 0; i < Math.min(files.length, 6); i++) {
+            const f = files[i];
+            if (f.type === "application/pdf" || f.name.toLowerCase().endsWith(".pdf")) {
+              const b64 = await fileToBase64(f);
+              parts.push({ inline_data: { mime_type: "application/pdf", data: b64 } });
+            } else {
+              const img = await compressImageToBase64(f, 1600, 0.82);
+              parts.push({ text: `--- Strana ${i + 1}: ${f.name} ---` });
+              parts.push({ inline_data: { mime_type: img.mimeType, data: img.base64 } });
+            }
+          }
+        }
+
+        const rolePrompts = {
+          lecture: `
+Analyzuj přiloženou PŘEDNÁŠKU "${displayName}" z předmětu "${state.activeSubject.name}".
+Úkol:
+1. clean_markdown: Přehledný teoretický přepis celé přednášky v češtině (Markdown + LaTeX $...$ a $$...$$), rozlušti i ruční poznámky.
+2. concepts: Klíčové definice, věty, důkazy, algoritmy a poznámky ke značení.
+3. flashcards: 8–15 studijních kartiček na teorii a definice (s concept_title odpovídajícím concepts).`,
+          exercises: `
+Analyzuj přiložený soubor PŘÍKLADŮ / CVIČENÍ "${displayName}" z předmětu "${state.activeSubject.name}".
+Úkol:
+1. clean_markdown: Přehledný přepis všech příkladů (zadání + pokud je přiložené řešení, tak čistý postup; pokud není, přidej stručný návod/klíčový krok ke každému příkladu) v češtině (Markdown + LaTeX).
+2. concepts: Vytáhni HLAVNÍ TYPY ÚLOH a VÝPOČETNÍ POSTUPY (type většinou "algorithm" nebo "notation"), aby se student naučil rozpoznat jakou metodu kdy použít.
+3. flashcards: 6–12 kartiček zaměřených na rozpoznání metody („Když vidím X, jaký je postup?“ / klíčové vzorce a triky).`,
+          exam: `
+Analyzuj přiložený TEST / ZKOUŠKU OD VYUČUJÍCÍHO "${displayName}" z předmětu "${state.activeSubject.name}".
+Úkol:
+1. clean_markdown:
+   - Nejprve sekce "## Analýza stylu vyučujícího" (typická struktura testu, bodování, na co si vyučující potrpí, časté chytáky).
+   - Následně kompletní čistý přepis všech úloh z testu v Markdownu + LaTeXu včetně stručných vzorových výsledků/postupů.
+2. concepts: Klíčové zkouškové okruhy a chytáky z tohoto testu (v title vždy uveď krátký název tématu).
+3. flashcards: 5–10 kartiček na kritické chytáky a typické zkouškové otázky z tohoto testu.`,
+        };
+
         const prompt = `
-Jsi špičkový univerzitní lektor matematiky. Analyzuj přiložené PDF přednášky "${file.name}" z předmětu "${state.activeSubject.name}".
+Jsi špičkový univerzitní lektor matematiky.
+${rolePrompts[cat]}
 Pravidla vyučujícího:
 ${state.activeSubject.teacher_rules || "Standardní vysokoškolské značení."}
-
-Úkol:
-1. clean_markdown: Přehledný přepis celé přednášky v češtině (Markdown + LaTeX $...$ a $$...$$), rozlušti i ruční poznámky.
-2. concepts: Klíčové definice, věty, důkazy, algoritmy a poznámky ke značení.
-3. flashcards: 8–15 studijních kartiček s concept_title odpovídajícím některému z concepts.
 ${LATEX_RULE}`;
 
-        const parsed = await callGeminiDirect(
-          [{ inline_data: { mime_type: "application/pdf", data: pdfBase64 } }, { text: prompt }],
-          SCHEMAS.ingest_pdf,
-          0.2
-        );
+        parts.push({ text: prompt });
+
+        const parsed = await callGeminiDirect(parts, SCHEMAS.ingest_doc, 0.2);
 
         const { data: docRow, error: dErr } = await sb
           .from("study_documents")
-          .insert({ subject_id: state.activeSubject.id, filename: file.name, clean_markdown: parsed.clean_markdown })
+          .insert({
+            subject_id: state.activeSubject.id,
+            doc_type: cat,
+            filename: displayName,
+            clean_markdown: parsed.clean_markdown,
+          })
           .select()
           .single();
         if (dErr) throw dErr;
@@ -581,7 +730,10 @@ ${LATEX_RULE}`;
             .insert({
               document_id: docRow.id,
               subject_id: state.activeSubject.id,
-              type: c.type, title: c.title, content_latex: c.content_latex, notation_notes: c.notation_notes || "",
+              type: c.type,
+              title: c.title,
+              content_latex: c.content_latex,
+              notation_notes: c.notation_notes || "",
             })
             .select()
             .single();
@@ -596,8 +748,8 @@ ${LATEX_RULE}`;
         if (fcRows.length > 0) await sb.from("study_flashcards").insert(fcRows);
 
         await loadSubjectData();
-        state.activeDoc = docRow;
-        state.busyMsg = `Hotovo! Přidáno ${(parsed.concepts || []).length} konceptů a ${fcRows.length} kartiček.`;
+        state.activeDocByCat[cat] = docRow;
+        state.busyMsg = `Hotovo (${meta.short})! Přidáno ${(parsed.concepts || []).length} položek a ${fcRows.length} kartiček.`;
       } catch (err) {
         state.errorMsg = err.message;
         state.busyMsg = "";
@@ -649,11 +801,13 @@ ${LATEX_RULE}`;
 
   function renderExam(body) {
     const ex = state.exam;
+    const hasTeacherDocs = docsByType("exam").length > 0 || docsByType("exercises").length > 0;
+
     body.innerHTML = `
       <div class="st-card">
         <div class="st-grid" style="margin-bottom:10px;">
           <div>
-            <label style="font-size:12px;color:#94a3b8">Téma z přednášek</label>
+            <label style="font-size:12px;color:#94a3b8">Téma z nahraných materiálů</label>
             <select id="st-ex-concept" class="st-select">
               <option value="">Automaticky (nejslabší téma)</option>
               ${state.concepts.map((c) => `<option value="${c.id}" ${String(c.id) === String(ex.conceptId) ? "selected" : ""}>[${c.type}] ${escAttr(c.title)}</option>`).join("")}
@@ -676,6 +830,12 @@ ${LATEX_RULE}`;
                 `<button class="st-btn ${ex.mode === k ? "active" : ""}" style="border:none;padding:5px 10px;" data-mode="${k}">${lbl}</button>`
               ).join("")}
             </div>
+            ${hasTeacherDocs ? `
+              <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:#cbd5e1;cursor:pointer;">
+                <input id="st-ex-style" type="checkbox" ${ex.useTeacherStyle ? "checked" : ""}>
+                🎯 Podle stylu nahraných testů/příkladů
+              </label>
+            ` : ""}
           </div>
           <button id="st-ex-gen" class="st-btn primary">Vygenerovat zadání</button>
         </div>
@@ -737,6 +897,8 @@ ${LATEX_RULE}`;
     body.querySelector("#st-ex-custom").oninput = (e) => { ex.customTopic = e.target.value; };
     body.querySelector("#st-ex-diff").onchange = (e) => { ex.difficulty = e.target.value; };
     body.querySelectorAll("[data-mode]").forEach((b) => { b.onclick = () => { ex.mode = b.dataset.mode; render(); }; });
+    const styleCb = body.querySelector("#st-ex-style");
+    if (styleCb) styleCb.onchange = (e) => { ex.useTeacherStyle = e.target.checked; };
 
     const runGenerate = async (isNext) => {
       state.errorMsg = "";
@@ -754,7 +916,7 @@ ${LATEX_RULE}`;
           concept = ex.conceptId
             ? state.concepts.find((c) => String(c.id) === String(ex.conceptId))
             : state.concepts[0];
-          if (!concept) throw new Error("Nahraj nejdřív PDF nebo napiš vlastní téma.");
+          if (!concept) throw new Error("Nahraj nejdřív materiály nebo napiš vlastní téma.");
         }
         const title = ex.customTopic.trim() || concept.title;
         const modeMap = {
@@ -763,6 +925,7 @@ ${LATEX_RULE}`;
           mixed: "TYP ZADÁNÍ: KOMBINACE (a) krátká teoretická část, b) navazující konkrétní výpočetní příklad).",
         };
         const prev = ex.prevQuestions.slice(-6).join("\n---\n");
+        const styleCtx = ex.useTeacherStyle ? buildTeacherStyleContext() : "";
         const prompt = `
 Jsi přísný vysokoškolský cvičící předmětu "${state.activeSubject.name}".
 Vymysli zcela novou úlohu na téma: ${title}
@@ -771,6 +934,7 @@ Obtížnost: ${ex.difficulty}
 ${modeMap[ex.mode] || modeMap.mixed}
 Pravidla vyučujícího:
 ${state.activeSubject.teacher_rules || ""}
+${styleCtx ? `\n${styleCtx}\n` : ""}
 ${prev ? `Dříve zadané příklady (NEOPAKUJ):\n${prev}` : ""}
 
 V poli verified_solution_latex příklad pečlivě vyřeš krok po kroku a proveď kontrolu výsledku.
@@ -890,7 +1054,7 @@ Piš česky, konkrétně, v Markdownu + LaTeXu. ${LATEX_RULE}`,
         </p>
         <div class="st-grid" style="margin-bottom:10px;">
           <div>
-            <label style="font-size:12px;color:#94a3b8">Téma z přednášek</label>
+            <label style="font-size:12px;color:#94a3b8">Téma z nahraných materiálů</label>
             <select id="st-g-concept" class="st-select">
               <option value="">-- Nebo napiš vlastní téma vedle --</option>
               ${state.concepts.map((c) => `<option value="${c.id}" ${String(c.id) === String(g.conceptId) ? "selected" : ""}>[${c.type}] ${escAttr(c.title)}</option>`).join("")}
@@ -1004,7 +1168,7 @@ Piš česky, konkrétně, v Markdownu + LaTeXu. ${LATEX_RULE}`,
     const runExplain = async () => {
       const { concept, title } = resolveTopic();
       if (!title) {
-        state.errorMsg = "Vyber téma z přednášek nebo napiš vlastní téma.";
+        state.errorMsg = "Vyber téma z nahraných materiálů nebo napiš vlastní téma.";
         render();
         return;
       }
@@ -1013,13 +1177,15 @@ Piš česky, konkrétně, v Markdownu + LaTeXu. ${LATEX_RULE}`,
       g.showExamples = true;
       render();
       try {
+        const styleCtx = buildTeacherStyleContext();
         const prompt = `
 Jsi špičkový vysokoškolský lektor předmětu "${state.activeSubject.name}".
 Student nerozumí, jak se počítá / řeší téma: "${title}".
-Kontext z přednášky: ${concept?.content_latex || "(Vlastní téma)"}
+Kontext z materiálů: ${concept?.content_latex || "(Vlastní téma)"}
 Co student konkrétně nechápe: ${g.stuckOn.trim() || "Celkový postup, kdy jakou metodu zvolit a na co si dát pozor."}
 Pravidla vyučujícího:
 ${state.activeSubject.teacher_rules || ""}
+${styleCtx ? `\n${styleCtx}\n` : ""}
 
 Vytvoř strukturované vysvětlení v češtině (Markdown + LaTeX):
 1. core_idea_latex: Stručně a k věci hlavní myšlenka / rozhodovací algoritmus (žádná vata).
@@ -1039,7 +1205,7 @@ ${LATEX_RULE}`;
     const runStartGuide = async () => {
       const { concept, title } = resolveTopic();
       if (!title) {
-        state.errorMsg = "Vyber téma z přednášek nebo napiš vlastní téma.";
+        state.errorMsg = "Vyber téma z nahraných materiálů nebo napiš vlastní téma.";
         render();
         return;
       }
