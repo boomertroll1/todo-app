@@ -36,7 +36,7 @@
   ].join("\n");
 
   const LATEX_RULE =
-    "Český text a vysvětlení piš VŽDY jako normální Markdown MIMO dolary (NIKDY nedávej celé řešení ani české věty do jednoho $...$ s \\text{...} a \\\\). Do $...$ (v textu) nebo $$...$$ (samostatný řádek) dávej JEN samotné matematické výrazy. Používej jednoduché zpětné lomítko (\\sum, \\frac, \\lim, \\to, \\infty), NIKDY nedvojitě neescapuj na \\\\sum ani nepoužívej \\textbackslash.";
+    "Český text piš VŽDY normálně mimo dolary. Do $...$ (v řádku) nebo $$...$$ (samostatný řádek) dávej JEN krátké matematické výrazy bez českých vět. Používej jen základní KaTeX příkazy (\\sum, \\frac, \\lim, \\to, \\infty, \\le, \\ge, \\left(, \\right)) – NEPOUŽÍVEJ \\bigl, \\bigr, \\textbackslash ani \\\\ před příkazy.";
 
   const GUIDE_NO_TRIVIAL_RULE =
     "PŘÍSNÝ ZÁKAZ TRIVIÁLNÍCH OTÁZEK: NIKDY se neptej na banální aritmetiku, sčítání/násobení čísel ani mechanické dosazování (jako 'kolik je a + a pro a = 2'). Rutinní numerické výpočty a úpravy za studenta klidně rovnou dopočítej a zobraz v průběžném řešení. Ptej se VÝHRADNĚ na to, v čem student tápal: výběr správné metody nebo věty a proč, ověření předpokladů, sestavení matice/rovnice, strukturu důkazu, klíčový trik v dalším kroku nebo formální zápis.";
@@ -266,89 +266,168 @@
     } catch {}
   }
 
+  const MATH_FUNCS = new Set([
+    "sin", "cos", "tan", "tg", "cot", "cotg", "sec", "csc",
+    "arcsin", "arccos", "arctan", "arctg", "sinh", "cosh", "tanh",
+    "ln", "log", "exp", "lim", "det", "ker", "Ker", "Im", "dim",
+    "min", "max", "sup", "inf", "mod", "gcd", "sgn", "arg", "deg", "rank"
+  ]);
+
   function sanitizeLatex(text) {
     if (!text) return "";
     return String(text)
       .replace(/\\?textbackslash\s*/g, "\\")
       .replace(/\t?extbackslash\s*/g, "\\")
-      .replace(/\\{2,}([a-zA-Z]{2,}|[,;:!{}|%])/g, "\\$1")
+      .replace(/\x08(egin|igl|igr|ig|eta|f|m|ar|oldsymbol|inom|oxed|matrix|ot)/g, "\\b$1")
+      .replace(/\f(rac|orall|lat|box)/g, "\\f$1")
+      .replace(/\t(ext|imes|o\b|heta|au|an|op|riangle|ilde|frac)/g, "\\t$1")
+      .replace(/\r(ight|ho|angle|ceil|floor)/g, "\\r$1")
+      .replace(/\\{2,}([a-zA-Z]+)/g, "\\$1")
+      .replace(/\\begin(sum|lim|int|prod|frac)\b/g, "\\$1")
       .replace(/\\mathbb([A-Z])/g, "\\mathbb{$1}")
-      .replace(/\t(ext|imes|o\b|heta|au|an|op|riangle|ilde)/g, "\\t$1")
-      .replace(/\f(rac|orall|lat)/g, "\\f$1")
-      .replace(/\x08(egin|eta|ig|f|m|ar|oldsymbol|inom|oxed|matrix)/g, "\\b$1")
-      .replace(/\r(ight|ho|angle|ceil|floor)/g, "\\r$1");
-  }
-
-  function fixMathDelimiters(text) {
-    let s = sanitizeLatex(text || "")
       .replace(/\\\[([\s\S]*?)\\\]/g, (_, m) => `$$${m}$$`)
       .replace(/\\\(([\s\S]*?)\\\)/g, (_, m) => `$${m}$`)
       .replace(/\\text\{([^{}]*)\$([^{}]*)\}/g, "\\text{$1$2}$");
+  }
 
-    // 1. Odhalí český text chycený mezi rozbité dolary a vrátí ho zpět do normálního textu
-    s = s.replace(/(?<!\$)\$(?!\$)([^\n$]+?)(?<!\$)\$(?!\$)/g, (full, inner) => {
-      const withoutTextCmd = inner.replace(/\\text\{[^{}]*\}/g, "");
-      const hasCzech = /[ěščřžýáíéúůďťňĚŠČŘŽÝÁÍÉÚŮĎŤŇ]/.test(withoutTextCmd);
-      const hasProse = /[a-zA-Zěščřžýáíéúůďťň]{3,}\s+[a-zA-Zěščřžýáíéúůďťň]{3,}\s+[a-zA-Zěščřžýáíéúůďťň]{3,}/.test(withoutTextCmd);
-      if (hasCzech || hasProse) return ` ${inner.trim()} `;
-      return full;
-    });
+  function isProseBlock(inner) {
+    const stripped = inner.replace(/\\text\{[^{}]*\}/g, " ");
+    if (/[ěščřžýáíéúůďťňĚŠČŘŽÝÁÍÉÚŮĎŤŇ]/.test(stripped)) return true;
+    const words = stripped.replace(/\\[a-zA-Z]+/g, " ").match(/[a-zA-Z]{2,}/g) || [];
+    const proseWords = words.filter((w) => !MATH_FUNCS.has(w));
+    return proseWords.length >= 2;
+  }
 
-    // 2. Víceřádkové postupy v jednoduchých dolarech převeď na $$...$$
-    s = s.replace(/(?<!\$)\$(?!\$)([\s\S]+?)(?<!\$)\$(?!\$)/g, (full, inner) => {
-      if (/\\\\/.test(inner) || (/\n/.test(inner) && /\\[a-zA-Z]+/.test(inner))) {
-        return `\n$$\n${inner.trim()}\n$$\n`;
+  function renderKatexSafe(expr, displayMode) {
+    let clean = String(expr || "").trim();
+    if (!clean) return "";
+    let opens = 0;
+    for (let i = 0; i < clean.length; i++) {
+      if (clean[i] === "{" && clean[i - 1] !== "\\") opens++;
+      else if (clean[i] === "}" && clean[i - 1] !== "\\") opens--;
+    }
+    if (opens > 0) clean += "}".repeat(opens);
+    else if (opens < 0) clean = "{".repeat(-opens) + clean;
+
+    if (window.katex && typeof window.katex.renderToString === "function") {
+      try {
+        return window.katex.renderToString(clean, {
+          displayMode: Boolean(displayMode),
+          throwOnError: false,
+          strict: false,
+        });
+      } catch {
+        return escAttr(clean);
       }
-      return full;
-    });
+    }
+    return displayMode ? `$$${clean}$$` : `$${clean}$`;
+  }
 
-    // 3. Schová validní matematiku (bez podtržítek, aby je marked nezničil)
-    const saved = [];
-    s = s.replace(/(\$\$[\s\S]*?\$\$|\$[^\n$]+?\$)/g, (m) => {
-      const id = saved.length;
-      saved.push(m);
-      return `KXSAVED${id}END`;
-    });
+  function readBalanced(str, pos) {
+    if (str[pos] !== "{") return pos;
+    let depth = 0;
+    while (pos < str.length) {
+      if (str[pos] === "{" && str[pos - 1] !== "\\") depth++;
+      else if (str[pos] === "}" && str[pos - 1] !== "\\") {
+        depth--;
+        if (depth === 0) return pos + 1;
+      }
+      pos++;
+    }
+    return pos;
+  }
 
-    // 4. Smaže osiřelé liché dolary a zabalí zbylý holý LaTeX
-    s = s.replace(/\$/g, "");
-    s = s.replace(
-      /(?:[a-zA-Z0-9|_(]+\s*[=<>]\s*)?\\(?:sum|int|lim|prod|frac|sqrt|left|mathbb|vec|hat|overline|neq|leq|geq|le|ge|to|infty|cdot|times)(?:[^{}\n,;.?!]*|\{(?:[^{}]|\{[^{}]*\})*\})*(?=\s|[.,;!?)]|$)/g,
-      (m) => `$${m.trim()}$`
-    );
+  function extractBareLatex(text, addMath) {
+    const cmdRe = /\\(?:sum|int|lim|prod|frac|dfrac|tfrac|sqrt|left|right|bigl|bigr|Bigl|Bigr|mathbb|mathcal|vec|hat|overline|binom|infty|neq|leq|geq|le|ge|to|rightarrow|Rightarrow|iff|implies|cdot|times|pm|approx|equiv|in|notin|subset|subseteq|cup|cap|emptyset|forall|exists|alpha|beta|gamma|delta|epsilon|varepsilon|lambda|mu|pi|sigma|phi|varphi|omega|Delta|Sigma|Omega)\b/g;
+    let out = "";
+    let cursor = 0;
 
-    return s.replace(/KXSAVED(\d+)END/g, (_, i) => saved[Number(i)] || "");
+    while (cursor < text.length) {
+      cmdRe.lastIndex = cursor;
+      const m = cmdRe.exec(text);
+      if (!m) {
+        out += text.slice(cursor);
+        break;
+      }
+
+      let start = m.index;
+      const before = text.slice(cursor, start);
+      const pref = before.match(/(?:^|[\s(])((?:[0-9]+|[a-zA-Z](?:_[0-9a-zA-Z]+)?|\|[a-zA-Z0-9_]+\|)(?:\s*[=<>+-]\s*)?\s*)$/);
+      if (pref) start -= pref[1].length;
+
+      let end = m.index;
+      while (end < text.length) {
+        const rest = text.slice(end);
+        if (rest.startsWith("\n") || rest.startsWith("KXMATH")) break;
+        const c = rest.match(/^\\[a-zA-Z]+/);
+        if (c) { end += c[0].length; continue; }
+        if (rest[0] === "{") { end = readBalanced(text, end); continue; }
+        const op = rest.match(/^[0-9_^+\-*/=<>|()[\]!]/);
+        if (op) { end += op[0].length; continue; }
+        const id = rest.match(/^([a-zA-Z]+)(?![ěščřžýáíéúůďťňĚŠČŘŽÝÁÍÉÚŮĎŤŇ])/);
+        if (id && (id[1].length === 1 || MATH_FUNCS.has(id[1]))) {
+          end += id[1].length;
+          continue;
+        }
+        const sp = rest.match(/^ +/);
+        if (sp) {
+          const afterSp = rest.slice(sp[0].length);
+          if (
+            afterSp.startsWith("\\") ||
+            /^[0-9_^+\-*/=<>|([\]]/.test(afterSp) ||
+            (/^[a-zA-Z](?:[_^=<>+\-*/0-9)\]\\]|$)/.test(afterSp) && !/^[a-zA-Z]{2,}/.test(afterSp))
+          ) {
+            end += sp[0].length;
+            continue;
+          }
+          break;
+        }
+        break;
+      }
+
+      const slice = text.slice(start, end).trim();
+      if (slice && !isProseBlock(slice)) {
+        out += text.slice(cursor, start) + addMath(slice, false);
+        cursor = end;
+      } else {
+        out += text.slice(cursor, m.index + m[0].length);
+        cursor = m.index + m[0].length;
+      }
+    }
+    return out;
   }
 
   function renderMdMath(el, markdownText) {
     if (!el) return;
-    const clean = fixMathDelimiters(markdownText);
+    let s = sanitizeLatex(markdownText || "");
+    const rendered = [];
 
-    const mathBlocks = [];
-    const protectedText = clean.replace(/(\$\$[\s\S]*?\$\$|\$[^\n$]+?\$)/g, (match) => {
-      const idx = mathBlocks.length;
-      mathBlocks.push(match);
-      return `KXMATH${idx}END`;
+    const addMath = (expr, displayMode) => {
+      const id = rendered.length;
+      rendered.push(renderKatexSafe(expr, displayMode));
+      return displayMode ? `\n\nKXMATH${id}END\n\n` : `KXMATH${id}END`;
+    };
+
+    // 1. Validní $$...$$ bloky (český text v dolarech se okamžitě rozbalí zpět do prózy)
+    s = s.replace(/\$\$([\s\S]+?)\$\$/g, (_, inner) => {
+      if (isProseBlock(inner)) return ` ${inner.trim()} `;
+      return addMath(inner, true);
     });
 
-    let html = window.marked
-      ? window.marked.parse(protectedText)
-      : protectedText.replace(/\n/g, "<br>");
+    // 2. Validní jednořádkové $...$ bloky
+    s = s.replace(/(?<!\$)\$(?!\$)([^\n$]+?)(?<!\$)\$(?!\$)/g, (_, inner) => {
+      if (isProseBlock(inner)) return ` ${inner.trim()} `;
+      return addMath(inner, false);
+    });
 
-    html = html.replace(/KXMATH(\d+)END/g, (_, i) => mathBlocks[Number(i)] || "");
+    // 3. Zlikviduj všechny osiřelé liché dolary a vyrenderuj holý LaTeX
+    s = s.replace(/\$/g, "");
+    s = extractBareLatex(s, addMath);
+
+    // 4. Markdown -> HTML a vložení hotového KaTeX HTML (bez auto-renderu)
+    let html = window.marked ? window.marked.parse(s) : s.replace(/\n/g, "<br>");
+    html = html.replace(/KXMATH(\d+)END/g, (_, i) => rendered[Number(i)] || "");
     el.innerHTML = html;
-
-    if (window.renderMathInElement) {
-      window.renderMathInElement(el, {
-        delimiters: [
-          { left: "$$", right: "$$", display: true },
-          { left: "$", right: "$", display: false },
-          { left: "\\[", right: "\\]", display: true },
-          { left: "\\(", right: "\\)", display: false },
-        ],
-        throwOnError: false,
-      });
-    }
   }
 
   function scheduleFSRS(card, rating) {
